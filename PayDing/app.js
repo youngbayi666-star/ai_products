@@ -1,26 +1,45 @@
 (function () {
   'use strict';
 
-  const { allocate, confirmPay, demoToday, earlyBills, parseMoney, recordUse, sampleState } = globalThis.PayDingBudget;
+  const { actualBudget, allocate, confirmPay, demoToday, earlyBills, parseMoney, paydayAllocation, recordEntry, sampleState } = globalThis.PayDingBudget;
   const storageKey = 'payding-demo-v1';
   const audioKey = 'payding-demo-sound';
   const main = document.querySelector('#phone-content');
   const footer = document.querySelector('#phone-action');
   const sheet = document.querySelector('#sheet');
+  const appBody = sheet.parentElement;
+  const sheetTitle = sheet.querySelector('#sheet-title');
+  const sheetPanel = sheet.querySelector('.sheet-panel');
+  const sheetBody = sheet.querySelector('.sheet-body');
+  const sheetClose = sheet.querySelector('[data-action="close"]');
+  const sheetBackground = document.querySelectorAll('.app-top, .app-surface, .stage-copy');
+  let sheetOpener;
+  let sheetMotion;
   const announcer = document.querySelector('#announcer');
   const numbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
   const escape = (value) => String(value).replace(/[&<>"']/g, (symbol) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[symbol]);
   const icon = (name, css = '') => `<svg class="icon ${css}" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
   const num = (cents) => numbers.format(cents / 100);
-  const money = (cents) => `¥${num(cents)}`;
+  const money = (cents) => `${cents < 0 ? '−' : ''}¥${num(Math.abs(cents))}`;
   const labelDate = (date) => `${Number(date.slice(5, 7))} 月 ${Number(date.slice(8, 10))} 日`;
   const valueOf = (cents) => String(cents / 100);
 
   let state = loadState();
-  let tab = state.received ? 'wallet' : 'plan';
+  let tab = 'home';
   let payDraft = valueOf(lowerPay());
   let editDraft;
-  let useRow;
+  let entryDraft;
+  let returnView;
+  let ledgerFilter = 'all';
+  const defaultCategories = ['餐饮', '交通', '日用', '购物', '娱乐社交', '健康', '其他'];
+  const incomeCategories = ['奖金', '兼职', '礼金', '其他收入'];
+  const groups = {
+    living: { label: '日常生活费', kind: 'bag', tone: 'peach', kinds: ['bag'] },
+    bills: { label: '固定账单', kind: 'house', tone: 'blue', kinds: ['house'] },
+    credit: { label: '信用还款', kind: 'card', tone: 'violet', kinds: ['card'] },
+    savings: { label: '储蓄目标', kind: 'vault', tone: 'green', kinds: ['vault', 'trend'] },
+  };
+  const categories = () => state.categories ?? defaultCategories;
   let signedJustNow = false;
   let soundEnabled = readStorage(audioKey) !== 'off';
   let audio;
@@ -71,10 +90,8 @@
     } catch { /* The visual confirmation works without audio. */ }
   }
 
-  function bigAmount(value) { return `<strong class="hero-amount amount"><span class="currency">¥</span>${num(value)}</strong>`; }
+  function bigAmount(value) { return `<strong class="hero-amount amount">${value < 0 ? '−' : ''}<span class="currency">¥</span>${num(Math.abs(value))}</strong>`; }
   function categoryIcon(item) { return `<span class="category-icon tone-${item.tone}">${icon(item.kind)}</span>`; }
-  function artwork() { return '<img class="hero-art" src="assets/payday-envelope.png" alt="" width="155" height="155" draggable="false">'; }
-  function dueCopy(item) { return item.due ? `${labelDate(item.due)}到期` : ({ bag: '本期待用', vault: '短期目标', trend: '长期目标' })[item.kind] || '本期预算'; }
   function section(title, right = '') { return `<div class="section-head"><h2>${title}</h2>${right}</div>`; }
 
   function notice(title, detail, okay = false) {
@@ -85,39 +102,102 @@
     return `<div class="allocation-bar" aria-hidden="true">${items.filter((item) => item[key] > 0).map((item) => `<span class="tone-${item.tone}" style="flex:${item[key]}"></span>`).join('')}</div>`;
   }
 
-  function planRows(items) {
-    return items.map((item) => `<div class="budget-row">${categoryIcon(item)}<div><div class="label">${escape(item.name)}</div><div class="subtle">${dueCopy(item)}</div></div><span class="row-total"><strong class="amount">${money(item.target)}</strong></span></div>`).join('');
-  }
 
-  function allocationRows(result) {
+
+  function allocationRows(result, confirmed = false) {
     return result.rows.map((item) => {
-      const status = item.target === 0 ? '本期未安排' : item.gap ? `比计划少 ${money(item.gap)}` : '已预留';
+      const status = item.target === 0 ? (item.alreadyRecorded ? '已记录完成' : '本期未安排')
+        : item.gap ? `比待分配少 ${money(item.gap)}` : confirmed ? '已预留' : '预计可留足';
+      const target = item.alreadyRecorded ? `待分配 ${money(item.target)} · 已记 ${money(item.alreadyRecorded)}` : `计划 ${money(item.target)}`;
       const statusStyle = item.target ? (item.gap ? 'adjusted' : 'funded') : '';
-      return `<div class="budget-row" data-allocation="${item.id}">${categoryIcon(item)}<div><div class="label">${escape(item.name)}</div><div class="subtle">计划 ${money(item.target)}</div></div><div class="row-total"><strong class="amount">${money(item.amount)}</strong><div class="subtle ${statusStyle}">${status}</div></div></div>`;
+      return `<div class="budget-row" data-allocation="${item.id}">${categoryIcon(item)}<div><div class="label">${escape(item.name)}</div><div class="subtle">${target}</div></div><div class="row-total"><strong class="amount">${money(item.amount)}</strong><div class="subtle ${statusStyle}">${status}</div></div></div>`;
     }).join('');
   }
 
-  function planMarkup() {
-    const plan = state.plan;
-    const days = Math.round((Date.parse(plan.date) - Date.parse(demoToday)) / 86400000);
-    const daysLabel = days > 0 ? `还有 ${days} 天发薪` : days === 0 ? '今天发薪' : '发薪日期已到';
-    const early = earlyBills(plan);
-    const preview = allocate(plan.expected, plan.items);
-    const earlyNames = early.rows.map((item) => escape(item.name)).join('、');
-    const earlyNotice = early.rows.length ? notice('发薪前有账单到期', `${earlyNames}共 ${money(early.total)}。${early.shortfall ? `当前余额还差 ${money(early.shortfall)}。` : '当前余额可覆盖。'}`, !early.shortfall) : '';
-    const editButton = state.received ? '<span class="subtle">本期已确认</span>' : `<button type="button" class="text-button" data-action="edit">编辑计划${icon('chevron')}</button>`;
-    return `<section class="hero" aria-label="下次发薪">${artwork()}<p class="hero-date">${icon('calendar')}发薪日 · ${labelDate(plan.date)}</p><p class="hero-label">预计到账</p>${bigAmount(plan.expected)}<p class="hero-hint">${state.received ? '本期工资已确认' : daysLabel}</p></section>
-      ${earlyNotice}
-      ${section('这笔工资怎么分', editButton)}
-      <section class="budget-card" aria-label="预计支出和储蓄">${allocationBar(plan.items, 'target')}${planRows(plan.items)}</section>
-      <div class="budget-summary"><span>计划分配合计</span><strong class="amount">${money(preview.targetTotal)}</strong></div>
-      ${preview.shortfall ? notice('计划高于预计工资', `按当前计划还差 ${money(preview.shortfall)}。`) : ''}`;
+  function groupItems(key, actual) {
+    return actual.rows.filter((item) => groups[key].kinds.includes(item.kind));
+  }
+
+  function rowTotal(rows, field) {
+    return rows.reduce((total, row) => total + row[field], 0);
+  }
+
+  function dueItems(key, actual) {
+    const planned = groupItems(key, actual).map((item) => ({ ...item, remaining: item.target - item.used }));
+    return (key === 'credit' ? [...planned, ...actual.credit] : planned)
+      .filter((item) => item.remaining > 0)
+      .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  }
+
+  function groupStatus(key, actual) {
+    const rows = groupItems(key, actual);
+    const used = rowTotal(rows, 'used');
+    const reserved = rowTotal(rows, 'reserved');
+    const target = rowTotal(rows, 'target');
+    if (key === 'living') {
+      const totalSpent = used + rowTotal(actual.credit, 'amount');
+      const funded = state.received?.allocation.rows.filter((row) => row.kind === 'bag')
+        .reduce((sum, row) => sum + row.amount + (row.alreadyRecorded ?? 0), 0) ?? 0;
+      const excess = Math.max(0, used - funded);
+      return {
+        amount: state.received ? (excess || reserved) : totalSpent,
+        caption: state.received ? (excess ? '超出预算' : '可用') : '已记消费',
+        detail: state.received ? '已记消费 ' + money(totalSpent) : '发薪前从余额扣除',
+        warning: state.received && excess > 0,
+      };
+    }
+    if (key === 'savings') {
+      const stored = rowTotal(rows.filter((row) => row.kind === 'vault'), 'used');
+      const invested = used - stored;
+      const detail = [reserved ? '待转入 ' + money(reserved) : '', invested ? '已定投 ' + money(invested) : ''].filter(Boolean).join(' · ');
+      return { amount: stored, caption: '已存', detail: detail || (state.received ? '' : '发薪后按实收预留') };
+    }
+    const next = dueItems(key, actual)[0];
+    if (next) {
+      const gap = Math.max(0, next.remaining - (next.reserved ?? 0));
+      const status = state.received ? (gap ? '尚未预留 ' + money(gap) : '已留足') : '';
+      return { amount: next.remaining, caption: key === 'credit' ? '待还' : '待付',
+        detail: [next.due && labelDate(next.due) + '到期', status].filter(Boolean).join(' · '),
+        warning: state.received && gap > 0 };
+    }
+    return used ? { amount: used, caption: '已付' } : { caption: target ? '已处理' : '暂无待付' };
+  }
+
+  function homeMarkup() {
+    const actual = actualBudget(state);
+    const expected = allocate(state.plan.expected, state.plan.items);
+    const early = earlyBills(state.plan, actual);
+    const rows = Object.entries(groups).map(([key, group]) => {
+      const status = groupStatus(key, actual);
+      const budgetItems = groupItems(key, actual);
+      const target = rowTotal(key === 'savings' ? budgetItems.filter((row) => row.kind === 'vault') : budgetItems, 'target');
+      const actualAmount = status.amount === undefined ? '' : `<span class="actual-value amount">${money(status.amount)}</span>`;
+      return `<button type="button" class="budget-row wallet-row overview-row" data-group="${key}">
+        ${categoryIcon(group)}<span class="overview-content"><span class="label">${group.label}</span>
+        <span class="overview-reading${status.warning ? ' negative' : ''}">${actualAmount} <span class="overview-caption">${status.caption}</span></span>
+        ${status.detail ? `<small class="overview-detail">${status.detail}</small>` : ''}</span>
+        <span class="plan-note">${key === 'savings' ? '目标' : '计划'}<span class="amount">${money(target)}</span></span>${icon('chevron', 'chevron')}</button>`;
+    }).join('');
+    const warning = !state.received && early.rows.length && early.shortfall
+      ? notice('发薪前账单缺口 ' + money(early.shortfall), early.rows.map((row) => `${escape(row.name)}${labelDate(row.due)}到期`).join('、'))
+      : '';
+    return `<section class="hero balance-hero" aria-label="可自由支配余额">
+        <p class="hero-date">${icon('calendar')}本期发薪日 · ${labelDate(state.plan.date)}</p>
+        <div class="balance-heading"><div><h2 class="hero-label">${actual.available < 0 ? '可支配余额缺口' : '可自由支配余额'}</h2>${bigAmount(actual.available)}</div>
+        <span class="balance-plan">${expected.shortfall ? '预计缺口' : '预计剩余'}<strong class="amount">${money(expected.shortfall || expected.unassigned)}</strong></span></div>
+        <button class="balance-details" type="button" data-action="balance" aria-label="查看余额明细">${state.received ? '已确认实收 ' + money(state.received.amount) : '待发薪 · 预计到账 ' + money(state.plan.expected)}${icon('chevron')}</button>
+      </section>
+      ${warning}
+      ${section('本期预算', state.received
+        ? '<button type="button" class="text-button" data-tab="pay">查看分配</button>'
+        : '<button type="button" class="text-button" data-action="edit">编辑计划</button>')}
+      <section class="budget-card wallet-card" aria-label="实时金额和计划">${rows}</section>`;
   }
 
   function payMarkup() {
     if (state.received) return resultMarkup();
     const presets = [...new Set([lowerPay(), state.plan.expected])];
-    return `<h2 class="screen-title">确认工资到账</h2><p class="screen-intro">核对实收金额，再按计划顺序分配。</p>
+    return `<h2 class="screen-title">确认工资到账</h2><p class="screen-intro">核对实收金额，再按计划顺序预留。已经记录的项目金额会先扣除。</p>
       <form class="pay-card" id="pay-form" novalidate>
         <label class="form-label" for="actual-amount">本期实收工资</label>
         <div class="money-field"><span aria-hidden="true">¥</span><input id="actual-amount" name="actual" inputmode="decimal" autocomplete="off" maxlength="12" value="${escape(payDraft)}" aria-describedby="pay-difference"></div>
@@ -154,7 +234,7 @@
       summary.innerHTML = '';
       return;
     }
-    const result = allocate(value, state.plan.items);
+    const result = paydayAllocation(state, value);
     preview.innerHTML = allocationBar(result.rows, 'amount') + allocationRows(result);
     summary.innerHTML = result.unassigned ? `<div class="budget-summary"><span>未分配余额</span><strong class="amount">${money(result.unassigned)}</strong></div>` : '';
   }
@@ -162,49 +242,73 @@
   function resultMarkup() {
     const { amount, allocation } = state.received;
     return `<h2 class="screen-title">工资已分配</h2>
-      <div class="result-banner${signedJustNow ? ' ding' : ''}">${icon('check')}<div><strong>到账已确认</strong><span>各信封已按顺序预留。</span></div></div>
+      <div class="result-banner${signedJustNow ? ' ding' : ''}">${icon('check')}<div><strong>到账已确认</strong><span>各项预算已按顺序预留，可记录实际付款和转入。</span></div></div>
       <div class="result-card"><p class="form-label">实际到账</p>${bigAmount(amount)}<p class="difference ${amount < state.plan.expected ? 'is-short' : ''}">${difference(amount)}</p></div>
       ${section('本期分配结果', allocation.shortfall ? `<span class="subtle">计划缺口 ${money(allocation.shortfall)}</span>` : '')}
-      <section class="budget-card" aria-label="已确认的工资分配">${allocationBar(allocation.rows, 'amount')}${allocationRows(allocation)}</section>
+      <section class="budget-card" aria-label="已确认的工资分配">${allocationBar(allocation.rows, 'amount')}${allocationRows(allocation, true)}</section>
       ${allocation.unassigned ? `<div class="budget-summary"><span>未分配余额</span><strong class="amount">${money(allocation.unassigned)}</strong></div>` : ''}`;
   }
 
-  function walletMarkup() {
-    if (!state.received) return `<h2 class="screen-title">我的信封</h2><div class="empty"><span class="category-icon tone-violet">${icon('envelope')}</span><h3>等工资到账后再装入信封</h3><p>确认本期实收后，这里会显示各项可用余额。</p></div>`;
-    const { allocation } = state.received;
-    const totalUsed = Object.values(state.used).reduce((sum, value) => sum + value, 0);
-    const remaining = state.received.amount - totalUsed;
-    const rows = allocation.rows.map((row) => {
-      const used = state.used[row.id] ?? 0;
-      const balance = row.amount - used;
-      const status = row.target === 0 ? '本期未安排' : row.amount === 0 ? '本期未分配' : used ? `已记录 ${money(used)}` : `已预留 ${money(row.amount)}`;
-      const bar = row.amount > 0 ? `<div class="progress-track tone-${row.tone}" aria-hidden="true"><span style="width:${Math.round(100 * balance / row.amount)}%"></span></div>` : '';
-      return `<button type="button" class="budget-row wallet-row" data-use="${row.id}" ${balance > 0 ? '' : 'disabled'}>${categoryIcon(row)}<span><span class="label">${escape(row.name)}</span><span class="subtle" style="display:block">${status}</span>${bar}</span><span class="row-total"><strong class="amount">${money(balance)}</strong></span>${icon('chevron', 'chevron')}</button>`;
+  function entryLabel(entry) {
+    if (entry.type === 'salary') return '工资到账';
+    const item = state.plan.items.find((row) => row.id === entry.itemId);
+    if (entry.type === 'credit-payment') {
+      const charge = (state.entries ?? []).find((row) => row.id === entry.itemId);
+      return (charge?.note || charge?.category || '信用消费') + '还款';
+    }
+    return entry.category || item?.name || '支出';
+  }
+
+  function ledgerEntries() {
+    const legacy = Object.entries(state.used).map(([itemId, amount]) => {
+      const kind = state.plan.items.find((row) => row.id === itemId)?.kind;
+      const type = kind === 'bag' ? 'expense' : ['vault', 'trend'].includes(kind) ? 'transfer' : 'payment';
+      return { type, itemId, amount, date: state.plan.date };
+    });
+    const salary = state.received ? [{ type: 'salary', amount: state.received.amount, date: state.plan.date }] : [];
+    return [...legacy, ...salary, ...(state.entries ?? [])].reverse().sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  function journalMarkup(entries) {
+    if (!entries.length) return '<p class="quiet-message">暂无记录</p>';
+    return entries.map((entry) => {
+      const positive = entry.type === 'income' || entry.type === 'salary';
+      const detail = [labelDate(entry.date), entry.type === 'credit' ? '信用消费' : '', entry.note].filter(Boolean).join(' · ');
+      const body = `<span><strong>${escape(entryLabel(entry))}</strong><small>${escape(detail)}</small></span>
+        <strong class="amount${positive ? ' positive' : ''}">${positive ? '+' : '−'}${money(entry.amount)}</strong>`;
+      return entry.id ? `<button class="journal-row" type="button" data-entry="${escape(entry.id)}">${body}</button>`
+        : `<div class="journal-row">${body}</div>`;
     }).join('');
-    const nextBill = allocation.rows.filter((row) => row.due && row.target > (state.used[row.id] ?? 0)).sort((a, b) => a.due.localeCompare(b.due))[0];
-    return `<h2 class="screen-title">我的信封</h2>
-      <section class="hero wallet-hero" aria-label="本期剩余">${artwork()}<p class="hero-label">本期现金剩余</p>${bigAmount(remaining)}<p class="hero-hint">含已预留与未分配金额</p></section>
-      ${nextBill ? notice(`下一笔账单 · ${labelDate(nextBill.due)}`, `${escape(nextBill.name)}还需支付 ${money(nextBill.target - (state.used[nextBill.id] ?? 0))}。${nextBill.gap ? `可用预算还差 ${money(nextBill.gap)}。` : ''}`, !nextBill.gap) : ''}
-      ${section('信封余额', '<span class="subtle">点按记录支出</span>')}
-      <section class="budget-card wallet-card" aria-label="信封可用余额">${rows}</section>
-      <div class="budget-summary"><span>未分配余额</span><strong class="amount">${money(allocation.unassigned)}</strong></div>`;
+  }
+
+  function ledgerMarkup() {
+    const filters = { all: '全部', income: '收入', expense: '消费', settlements: '还款与转入' };
+    const types = { income: ['income', 'salary'], expense: ['expense', 'credit'], settlements: ['payment', 'transfer', 'credit-payment'] };
+    const entries = ledgerEntries().filter((entry) => ledgerFilter === 'all' || types[ledgerFilter].includes(entry.type));
+    return `<h2 class="screen-title">收支流水</h2>
+      <div class="amount-select ledger-filters" aria-label="流水筛选">${Object.entries(filters).map(([key, label]) =>
+        `<button type="button" class="chip" data-filter="${key}" aria-pressed="${ledgerFilter === key}">${label}</button>`).join('')}</div>
+      <div class="budget-card wallet-card">${journalMarkup(entries)}</div>`;
   }
 
   function render({ focus = false, resetScroll = true } = {}) {
+    if (tab === 'home') {
+      main.innerHTML = homeMarkup();
+      footer.innerHTML = `${state.received ? '' : '<button type="button" class="secondary" data-tab="pay">确认工资到账</button>'}
+        <button type="button" class="primary" data-action="record">${icon('plus')}记一笔</button>`;
+    } else if (tab === 'pay') {
+      main.innerHTML = payMarkup();
+      footer.innerHTML = state.received
+        ? `<button type="button" class="primary" data-tab="home">${icon('wallet')}回到本期预算</button>`
+        : `<button type="submit" form="pay-form" id="confirm-pay" class="primary">${icon('check')}确认到账并分配</button>`;
+      updatePayPreview();
+    } else {
+      main.innerHTML = ledgerMarkup();
+      footer.innerHTML = '<button type="button" class="primary" data-action="record">记一笔</button>';
+    }
     for (const button of document.querySelectorAll('[data-tab]')) {
       if (button.dataset.tab === tab) button.setAttribute('aria-current', button.classList.contains('journey-step') ? 'step' : 'page');
       else button.removeAttribute('aria-current');
-    }
-    if (tab === 'plan') {
-      main.innerHTML = planMarkup();
-      footer.innerHTML = `<button type="button" class="primary" data-tab="pay">${icon('ding')}${state.received ? '查看到账结果' : '确认工资到账'}</button>`;
-    } else if (tab === 'pay') {
-      main.innerHTML = payMarkup();
-      footer.innerHTML = state.received ? `<button type="button" class="primary" data-tab="wallet">${icon('envelope')}查看我的信封</button>` : `<button type="submit" form="pay-form" id="confirm-pay" class="primary">${icon('check')}确认到账并分配</button>`;
-      updatePayPreview();
-    } else {
-      main.innerHTML = walletMarkup();
-      footer.innerHTML = state.received ? '' : `<button type="button" class="primary" data-tab="pay">${icon('ding')}去确认工资到账</button>`;
     }
     signedJustNow = false;
     if (resetScroll) main.scrollTop = 0;
@@ -215,24 +319,60 @@
     }
   }
 
-  function positionSheet() {
-    if (!sheet.open) return;
-    const device = document.querySelector('#device');
-    const bounds = device.querySelector('.device-screen').getBoundingClientRect();
-    const gap = Number.parseFloat(getComputedStyle(device).getPropertyValue('--sheet-gap'));
-    const bottom = Math.max(gap, innerHeight - bounds.bottom + gap);
-    const left = Math.max(gap, bounds.left + gap);
-    const right = Math.min(innerWidth - gap, bounds.right - gap);
-    sheet.style.setProperty('--sheet-left', `${left}px`);
-    sheet.style.setProperty('--sheet-width', `${right - left}px`);
-    sheet.style.setProperty('--sheet-bottom', `${bottom}px`);
-    sheet.style.setProperty('--sheet-max-height', `${Math.max(180, Math.min(innerHeight - bottom - 16, bounds.height - 18))}px`);
+  function waitForSheetMotion() {
+    return Promise.allSettled([...sheet.getAnimations(), ...sheetPanel.getAnimations()]
+      .map((animation) => animation.finished));
+  }
+
+  function fitSheetToViewport() {
+    if (sheet.hidden) return;
+    const bounds = appBody.getBoundingClientRect();
+    const viewportTop = window.visualViewport?.offsetTop ?? 0;
+    const viewportBottom = viewportTop + (window.visualViewport?.height ?? window.innerHeight);
+    const clippedTop = Math.min(bounds.height, Math.max(0, viewportTop - bounds.top));
+    const clippedBottom = Math.min(bounds.height - clippedTop, Math.max(0, bounds.bottom - viewportBottom));
+    sheet.style.setProperty('--sheet-clip-top', `${clippedTop}px`);
+    sheet.style.setProperty('--sheet-clip-bottom', `${clippedBottom}px`);
   }
 
   function showSheet(title, body) {
-    sheet.innerHTML = `<div class="sheet-grabber" aria-hidden="true"></div><div class="sheet-header"><h2 id="sheet-title">${title}</h2><button type="button" class="icon-button" data-action="close" aria-label="关闭" autofocus>${icon('close')}</button></div>${body}`;
-    if (!sheet.open) sheet.showModal();
-    positionSheet();
+    if (!sheet.hidden && !sheet.classList.contains('is-visible')) return;
+    sheetTitle.innerHTML = title;
+    sheetBody.innerHTML = body;
+    sheetBody.scrollTop = 0;
+    if (!sheet.hidden) {
+      sheetClose.focus({ preventScroll: true });
+      return;
+    }
+    sheetOpener = document.activeElement;
+    sheet.hidden = false;
+    fitSheetToViewport();
+    sheetPanel.inert = true;
+    sheet.focus({ preventScroll: true });
+    for (const region of sheetBackground) region.inert = true;
+    // Keep focus on the stationary dialog while the panel moves into view.
+    sheetPanel.getBoundingClientRect();
+    sheet.classList.add('is-visible');
+    const entrance = waitForSheetMotion();
+    sheetMotion = entrance;
+    entrance.then(() => {
+      if (sheetMotion !== entrance) return;
+      sheetPanel.inert = false;
+      if (document.activeElement === sheet) sheetClose.focus({ preventScroll: true });
+    });
+  }
+
+  async function closeSheet() {
+    if (sheet.hidden || !sheet.classList.contains('is-visible')) return;
+    sheet.focus({ preventScroll: true });
+    sheet.classList.remove('is-visible');
+    sheetPanel.inert = true;
+    sheetMotion = waitForSheetMotion();
+    await sheetMotion;
+    sheet.hidden = true;
+    sheetPanel.inert = false;
+    for (const region of sheetBackground) region.inert = false;
+    if (sheetOpener?.isConnected) sheetOpener.focus({ preventScroll: true });
   }
 
   function field(label, name, value, options = {}) {
@@ -248,6 +388,10 @@
       item.target = data.get(`target-${item.id}`);
       if (data.has(`due-${item.id}`)) item.due = data.get(`due-${item.id}`);
       if (data.has(`name-${item.id}`)) item.name = data.get(`name-${item.id}`);
+      if (data.has(`kind-${item.id}`)) {
+        item.kind = data.get(`kind-${item.id}`);
+        item.tone = item.kind === 'house' ? 'blue' : 'violet';
+      }
     });
   }
 
@@ -256,14 +400,17 @@
     const rows = items.map((item, index) => {
       const name = escape(item.name);
       const custom = item.id.startsWith('bill-');
+      const recorded = actualBudget(state).rows.some((row) => row.id === item.id && row.used > 0);
       return `<div class="edit-item"><div class="item-head"><strong>${index + 1}. ${name || '新账单'}</strong><div class="item-controls">
         <button type="button" class="icon-button" data-move="-1" data-id="${item.id}" aria-label="上移${name}" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
         <button type="button" class="icon-button" data-move="1" data-id="${item.id}" aria-label="下移${name}" ${index === items.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
-        ${custom ? `<button type="button" class="icon-button" data-remove="${item.id}" aria-label="移除${name}">${icon('close')}</button>` : ''}
-        </div></div><div class="sheet-grid two">${custom ? field('账单名称', `name-${item.id}`, item.name, { wide: true, required: true }) : ''}${field('预留金额', `target-${item.id}`, item.target, { decimal: true, required: true })}${item.kind === 'card' || item.kind === 'house' ? field('到期日期', `due-${item.id}`, item.due, { type: 'date' }) : ''}</div></div>`;
+        ${custom && !recorded ? `<button type="button" class="icon-button" data-remove="${item.id}" aria-label="移除${name}">${icon('close')}</button>` : ''}
+        </div></div><div class="sheet-grid two">${custom ? `<label class="control wide">类型<select name="kind-${item.id}" ${recorded ? 'disabled' : ''}>
+          <option value="house" ${item.kind === 'house' ? 'selected' : ''}>固定账单</option><option value="card" ${item.kind === 'card' ? 'selected' : ''}>信用还款</option>
+        </select></label>${field('账单名称', `name-${item.id}`, item.name, { wide: true, required: true })}` : ''}${field('预留金额', `target-${item.id}`, item.target, { decimal: true, required: true })}${item.kind === 'card' || item.kind === 'house' ? field('到期日期', `due-${item.id}`, item.due, { type: 'date' }) : ''}</div></div>`;
     }).join('');
     return `<p>先设发薪日期和金额，再用上下按钮调整信封的分配顺序。</p>
-      <form id="edit-form" novalidate><div class="sheet-grid two">${field('发薪日期', 'date', editDraft.date, { type: 'date', wide: true, required: true })}${field('预计工资', 'expected', editDraft.expected, { decimal: true, required: true })}${field('发薪前可用余额', 'opening', editDraft.opening, { decimal: true, required: true })}</div>
+      <form id="edit-form" novalidate><div class="sheet-grid two">${field('发薪日期', 'date', editDraft.date, { type: 'date', wide: true, required: true })}${field('预计工资', 'expected', editDraft.expected, { decimal: true, required: true })}${field('本期期初现金', 'opening', editDraft.opening, { decimal: true, required: true })}</div>
       ${rows}
       <button type="button" class="secondary" data-action="add-bill" ${items.length >= 10 ? 'disabled' : ''}>添加账单</button>
       <p role="alert" class="form-error" id="edit-error"></p><button class="primary" type="submit">保存发薪计划</button></form>`;
@@ -277,16 +424,16 @@
   }
 
   function updateEdit(mutation, focusSelector) {
-    const scroll = sheet.scrollTop;
+    const scroll = sheetBody.scrollTop;
     captureEdit();
     mutation(editDraft.items);
     showSheet('编辑发薪计划', editMarkup());
-    sheet.scrollTop = scroll;
+    sheetBody.scrollTop = scroll;
     const target = focusSelector && sheet.querySelector(focusSelector);
     if (target && !target.disabled) target.focus({ preventScroll: true });
   }
 
-  function saveEdit() {
+  async function saveEdit() {
     captureEdit();
     const expected = parseMoney(editDraft.expected);
     const opening = parseMoney(editDraft.opening);
@@ -300,34 +447,185 @@
     state = { ...state, plan: { date: editDraft.date, expected, opening, items } };
     payDraft = valueOf(lowerPay());
     saveState();
-    sheet.close();
+    await closeSheet();
     render({ resetScroll: false });
     main.querySelector('[data-action="edit"]')?.focus({ preventScroll: true });
     announce('发薪计划已保存。');
   }
 
-  function openUse(id) {
-    const row = state.received?.allocation.rows.find((item) => item.id === id);
-    if (!row) return;
-    const remaining = row.amount - (state.used[id] ?? 0);
-    if (remaining <= 0) return;
-    useRow = id;
-    const action = row.kind === 'vault' || row.kind === 'trend' ? '记录转入' : row.due ? '记录付款' : '记录支出';
-    showSheet(`${escape(row.name)} · ${action}`, `<p>当前信封可用 ${money(remaining)}。</p><form id="use-form" novalidate>${field('实际金额', 'amount', row.kind === 'bag' ? '' : valueOf(remaining), { decimal: true, required: true })}<p class="form-error" role="alert" id="use-error"></p><button class="primary" type="submit">${action}</button></form>`);
+  function detailButton(label, body, attrs) {
+    return `<button type="button" class="journal-row" ${attrs}><span><strong>${escape(label)}</strong><small>${escape(body)}</small></span>${icon('chevron', 'chevron')}</button>`;
   }
 
-  function saveUse(form) {
-    const amount = parseMoney(new FormData(form).get('amount'));
-    const next = recordUse(state, useRow, amount);
+  function groupDetail(key, filter = '') {
+    const actual = actualBudget(state);
+    const group = groups[key];
+    returnView = { key, filter };
+    if (key === 'living') {
+      const entries = ledgerEntries().filter((entry) => entry.type === 'credit' || (entry.type === 'expense' && entry.itemId));
+      const totals = new Map();
+      for (const entry of entries) {
+        const label = entry.category || '其他';
+        totals.set(label, (totals.get(label) ?? 0) + entry.amount);
+      }
+      const used = entries.reduce((sum, entry) => sum + entry.amount, 0);
+      const breakdown = totals.size ? `<div class="amount-select category-summary"><button type="button" class="chip" data-living-filter="" aria-pressed="${!filter}">全部</button>
+        ${[...totals].sort((a, b) => b[1] - a[1]).map(([label, amount]) => `<button type="button" class="chip" data-living-filter="${escape(label)}" aria-pressed="${label === filter}">${escape(label)} · ${money(amount)}</button>`).join('')}</div>` : '';
+      showSheet(group.label, `<p>本期已记消费 ${money(used)}，其中信用消费在还款时扣除现金。</p>
+        <button class="primary" type="button" data-action="record-living">记日常消费</button>
+        ${breakdown}
+        ${journalMarkup(entries.filter((entry) => !filter || (entry.category || '其他') === filter))}
+        <button class="text-button" type="button" data-action="categories">管理支出分类</button>`);
+      return;
+    }
+    const rows = groupItems(key, actual).filter((row) => row.kind !== 'trend' || row.target || row.used);
+    const items = rows.map((row) => {
+      const action = key === 'savings' ? '记录转入' : '记录付款';
+      const helper = key === 'savings' ? '已转入 ' + money(row.used) : '已付 ' + money(row.used);
+      const detail = [row.due && labelDate(row.due) + '到期', helper, '已预留 ' + money(row.reserved), '计划 ' + money(row.target)].filter(Boolean).join(' · ');
+      return detailButton(row.name + ' · ' + action, detail, `data-item="${escape(row.id)}"`);
+    });
+    if (key === 'credit') {
+      items.push(...actual.credit.map((charge) => {
+        const label = charge.note || charge.category || '信用消费';
+        const detail = labelDate(charge.due) + '到期 · ' + (charge.remaining ? '待还 ' + money(charge.remaining) : '已还清');
+        return charge.remaining
+          ? detailButton(label + ' · 记录还款', detail, `data-credit-payment="${escape(charge.id)}"`)
+          : `<div class="journal-row"><span><strong>${escape(label)}</strong><small>${detail}</small></span></div>`;
+      }));
+    }
+    const entries = ledgerEntries().filter((entry) => rows.some((row) => row.id === entry.itemId) ||
+      (key === 'credit' && entry.type === 'credit-payment'));
+    showSheet(group.label, `${items.join('') || '<p class="quiet-message">暂无项目</p>'}
+      <h3 class="detail-heading">实际记录</h3>${journalMarkup(entries)}`);
+  }
+
+  function entryForm() {
+    const { type, id, itemId, amount, category, date, due, note, editableType } = entryDraft;
+    const item = state.plan.items.find((row) => row.id === itemId);
+    const ordinary = type === 'expense' || type === 'credit' || type === 'income';
+    const labels = { expense: '支出', income: '收入', credit: '信用消费', payment: '付款', transfer: '转入', 'credit-payment': '还款' };
+    const options = type === 'income' ? incomeCategories : categories();
+    const title = id ? '修改' + labels[type] : ordinary ? '记一笔' : '记录' + labels[type];
+    const chooser = editableType ? `<div class="amount-select record-types" aria-label="记录类型">
+      ${['expense', 'income', 'credit'].map((key) => `<button class="chip" type="button" data-entry-type="${key}" aria-pressed="${type === key}">${labels[key]}</button>`).join('')}</div>` : '';
+    const selectedLabel = item?.name || (type === 'credit-payment' ? entryLabel(entryDraft) : '');
+    showSheet(title, `${chooser}${selectedLabel && !ordinary ? `<p>${escape(selectedLabel)}</p>` : ''}
+      <form id="entry-form" novalidate>
+        ${ordinary ? `<fieldset class="record-categories"><legend>分类</legend><div class="amount-select">
+          ${options.map((name) => `<label class="category-choice"><input type="radio" name="category" value="${escape(name)}" ${category === name ? 'checked' : ''}><span class="chip">${escape(name)}</span></label>`).join('')}</div></fieldset>` : ''}
+        <div class="sheet-grid two">${field('金额（¥）', 'amount', amount, { decimal: true, required: true })}
+          ${field('日期', 'date', date, { type: 'date', required: true })}
+          ${type === 'credit' ? field('还款日期', 'due', due, { type: 'date', wide: true, required: true }) : ''}
+          ${field('备注（选填）', 'note', note, { wide: true })}</div>
+        ${type === 'expense' && !id ? '<label class="check-row"><input type="checkbox" name="from-balance">直接从可支配余额扣除</label>' : ''}
+        <p role="alert" class="form-error" id="entry-error"></p>
+        <button class="primary" type="submit">保存${labels[type]}</button>
+      </form>`);
+  }
+
+  function openEntry(type = 'expense', itemId, existing) {
+    const actual = actualBudget(state);
+    const item = actual.rows.find((row) => row.id === itemId);
+    const charge = actual.credit.find((entry) => entry.id === itemId);
+    const amount = type === 'payment' ? Math.max(0, item.target - item.used)
+      : type === 'transfer' ? item.reserved : charge?.remaining;
+    entryDraft = {
+      type, itemId, amount: amount ? valueOf(amount) : '',
+      date: state.received && state.plan.date > demoToday ? state.plan.date : demoToday, due: '', note: '', category: '',
+      editableType: !existing && !itemId,
+      ...(existing ? { ...existing, amount: valueOf(existing.amount) } : {}),
+    };
+    entryForm();
+  }
+
+  function captureEntry() {
+    const data = new FormData(document.querySelector('#entry-form'));
+    for (const key of ['category', 'amount', 'date', 'due', 'note']) {
+      if (data.has(key)) entryDraft[key] = data.get(key);
+    }
+    return data;
+  }
+
+  async function refreshEntryView() {
+    if (returnView?.key) {
+      groupDetail(returnView.key, returnView.filter);
+      render({ resetScroll: false });
+      return;
+    }
+    const openerEntry = sheetOpener?.dataset.entry;
+    await closeSheet();
+    render({ resetScroll: false });
+    const entryButton = [...main.querySelectorAll('[data-entry]')].find((button) => button.dataset.entry === openerEntry);
+    (entryButton ?? footer.querySelector('[data-action="record"]'))?.focus({ preventScroll: true });
+  }
+
+  async function saveEntry() {
+    const data = captureEntry();
+    const { id, type, amount, date, due, note, category } = entryDraft;
+    const actualAmount = parseMoney(amount);
+    const error = document.querySelector('#entry-error');
+    if (!actualAmount || !date || (['expense', 'income', 'credit'].includes(type) && !category)) {
+      error.textContent = '请填写日期、大于 ¥0 的金额，并为收支选好分类。';
+      return;
+    }
+    if (type === 'credit' && (!due || due < date)) {
+      error.textContent = '请选择消费当天或之后的还款日期。';
+      return;
+    }
+    const itemId = data.has('from-balance') ? '' : entryDraft.itemId;
+    const entry = { id: id ?? (globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)), type, amount: actualAmount, date, note: note.trim().slice(0, 80), itemId };
+    if (category) entry.category = category;
+    if (type === 'credit') entry.due = due;
+    const next = recordEntry(state, entry);
     if (next === state) {
-      document.querySelector('#use-error').textContent = '请输入大于 ¥0 且不超过信封可用余额的金额。';
+      error.textContent = '请核对金额。信用还款不能超过待还金额，信用消费不能改为低于已还金额。';
       return;
     }
     state = next;
     saveState();
-    sheet.close();
-    render({ resetScroll: false });
-    announce(`已记录 ${money(amount)}，信封余额已更新。`);
+    await refreshEntryView();
+    announce(`记录已保存。可支配余额 ${money(actualBudget(state).available)}。`);
+  }
+
+  function categorySettings() {
+    returnView = { key: 'living' };
+    showSheet('管理支出分类', `<form id="categories-form" novalidate>
+      <div class="sheet-grid two">${categories().map((label, index) => field('分类名称', 'category-' + index, label)).join('')}
+      ${field('新增类别（选填）', 'new-category', '', { wide: true })}</div>
+      <p role="alert" class="form-error" id="category-error"></p>
+      <button class="primary" type="submit">保存分类</button>
+    </form>`);
+  }
+
+  function saveCategories(form) {
+    const data = new FormData(form);
+    const current = categories();
+    const names = current.map((_, index) => data.get('category-' + index).trim());
+    const added = data.get('new-category').trim();
+    if (added) names.push(added);
+    if (new Set(names).size !== names.length || names.some((name) => !name || name.length > 12)) {
+      document.querySelector('#category-error').textContent = '分类需有名称、互不重复，且每项最多 12 个字。';
+      return;
+    }
+    const entries = (state.entries ?? []).map((entry) => {
+      const index = current.indexOf(entry.category);
+      return index !== -1 && ['expense', 'credit'].includes(entry.type) ? { ...entry, category: names[index] } : entry;
+    });
+    state = { ...state, categories: names, entries };
+    saveState();
+    groupDetail('living');
+  }
+
+  function balanceDetail() {
+    returnView = null;
+    const { cash, reservedTotal, available } = actualBudget(state);
+    const entries = ledgerEntries().filter((entry) => entry.type === 'income' || (entry.type === 'expense' && !entry.itemId));
+    showSheet('可支配余额明细', `<dl class="balance-breakdown">
+      <div><dt>本期现金余额</dt><dd>${money(cash)}</dd></div>
+      <div><dt>各项尚未动用的预留</dt><dd>${money(reservedTotal)}</dd></div>
+      <div><dt>可自由支配余额</dt><dd>${money(available)}</dd></div></dl>
+      <h3 class="detail-heading">临时收入与直接支出</h3>${journalMarkup(entries)}`);
   }
 
   function openSettings() {
@@ -338,12 +636,12 @@
     showSheet('重置演示', '<p>本浏览器内编辑的计划和已记录的支出会恢复为初始样例。</p><div class="sheet-grid"><button class="danger" type="button" data-action="confirm-reset">恢复示例</button><button class="secondary" type="button" data-action="close">取消</button></div>');
   }
 
-  function reset() {
+  async function reset() {
     state = sampleState();
     payDraft = valueOf(lowerPay());
     saveState();
-    sheet.close();
-    tab = 'plan';
+    await closeSheet();
+    tab = 'home';
     render({ focus: true });
     announce('已恢复发薪计划示例。');
   }
@@ -362,7 +660,36 @@
       updatePayPreview();
       return;
     }
-    if (button.dataset.use) { openUse(button.dataset.use); return; }
+    if (button.dataset.group) { groupDetail(button.dataset.group); return; }
+    if (button.hasAttribute('data-living-filter')) { groupDetail('living', button.dataset.livingFilter); return; }
+    if (button.dataset.filter) {
+      ledgerFilter = button.dataset.filter;
+      render({ resetScroll: false });
+      main.querySelector(`[data-filter="${ledgerFilter}"]`).focus();
+      return;
+    }
+    if (button.dataset.entry) {
+      if (!sheet.contains(button)) returnView = null;
+      const entry = (state.entries ?? []).find((record) => record.id === button.dataset.entry);
+      if (entry) openEntry(entry.type, entry.itemId, entry);
+      return;
+    }
+    if (button.dataset.item) {
+      const item = state.plan.items.find((row) => row.id === button.dataset.item);
+      if (item) openEntry(['vault', 'trend'].includes(item.kind) ? 'transfer' : 'payment', item.id);
+      return;
+    }
+    if (button.dataset.creditPayment) { openEntry('credit-payment', button.dataset.creditPayment); return; }
+    if (button.dataset.entryType) {
+      if (button.dataset.entryType !== entryDraft.type) {
+        captureEntry();
+        entryDraft.type = button.dataset.entryType;
+        entryDraft.category = '';
+        entryForm();
+        sheet.querySelector('[aria-pressed="true"]').focus();
+      }
+      return;
+    }
     if (button.dataset.move) {
       const { move, id } = button.dataset;
       updateEdit((items) => {
@@ -379,8 +706,12 @@
     }
     switch (button.dataset.action) {
       case 'edit': openEdit(); break;
+      case 'balance': balanceDetail(); break;
+      case 'record': returnView = null; openEntry(); break;
+      case 'record-living': openEntry(); break;
+      case 'categories': categorySettings(); break;
       case 'settings': openSettings(); break;
-      case 'close': sheet.close(); break;
+      case 'close': closeSheet(); break;
       case 'reset': askReset(); break;
       case 'confirm-reset': reset(); break;
       case 'sound':
@@ -392,7 +723,7 @@
         break;
       case 'add-bill': {
         const id = `bill-${Date.now()}`;
-        updateEdit((items) => items.push({ id, name: '新账单', target: '0', due: '', kind: 'card', tone: 'violet' }), `[name="name-${id}"]`);
+        updateEdit((items) => items.push({ id, name: '新账单', target: '0', due: '', kind: 'house', tone: 'blue' }), `[name="name-${id}"]`);
         sheet.querySelector(`[name="name-${id}"]`)?.scrollIntoView({ block: 'center' });
         break;
       }
@@ -420,10 +751,37 @@
       render({ focus: true });
       announce(`工资 ${money(state.received.amount)} 已确认并分配。`);
     } else if (form.id === 'edit-form') saveEdit();
-    else if (form.id === 'use-form') saveUse(form);
+    else if (form.id === 'entry-form') saveEntry();
+    else if (form.id === 'categories-form') saveCategories(form);
   });
 
-  window.addEventListener('resize', positionSheet);
-  window.addEventListener('scroll', positionSheet, { passive: true });
+  sheet.addEventListener('click', (event) => {
+    if (event.target === sheet) closeSheet();
+  });
+  sheet.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSheet();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    if (sheetPanel.inert) {
+      event.preventDefault();
+      return;
+    }
+    const controls = [...sheetPanel.querySelectorAll('button, input, select, textarea, a[href]')]
+      .filter((control) => !control.disabled && control.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    const active = document.activeElement;
+    if (active === sheet || active === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  });
+  window.addEventListener('resize', fitSheetToViewport);
+  window.addEventListener('scroll', fitSheetToViewport, { passive: true });
+  window.visualViewport?.addEventListener('resize', fitSheetToViewport);
+  window.visualViewport?.addEventListener('scroll', fitSheetToViewport, { passive: true });
   render();
 }());

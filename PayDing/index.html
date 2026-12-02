@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f4fb">
-  <meta name="description" content="PayDing 发薪日预算。工资到账前排好计划，到账后按实际金额分配。">
+  <meta name="theme-color" content="#f8f9fc">
+  <meta name="description" content="PayDing 发薪日预算。按发薪周期安排预算，随手记录花费和收入。">
   <title>PayDing · 发薪日预算</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -14,6 +14,7 @@
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
     <defs>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-ding" viewBox="0 0 24 24"><path d="M9.5 20a2.7 2.7 0 0 0 5 0M5 16.5c2-2 2.1-3.5 2.1-6a4.9 4.9 0 0 1 9.8 0c0 2.5.1 4 2.1 6a.8.8 0 0 1-.6 1.3H5.6a.8.8 0 0 1-.6-1.3Z"/><path d="M18.8 4.2 20.5 2.5M20.6 7.4l2.2-.5"/></symbol>
       <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="15" rx="3"/><path d="M7.5 3.5v4m9-4v4m-13 3h17M8 15h2m4 0h2"/></symbol>
       <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M19 7V5a1 1 0 0 0-1.3-1l-12 3.1A2.5 2.5 0 0 0 4 9.6V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2m-16-6a2.5 2.5 0 0 1 2.5-2.5H18a2 2 0 0 1 2 2V12"/><path d="M21 12h-5a2 2 0 0 0 0 4h5v-4Zm-5 2h.01"/></symbol>
@@ -44,12 +45,12 @@
     <main class="stage-main">
       <section class="stage-copy" aria-labelledby="demo-title">
         <p class="stage-kicker">发薪日预算原型</p>
-        <h1 id="demo-title">工资到账前，<br>先安排好<span>每一笔。</span></h1>
-        <p class="stage-description">提前给还款、生活费、储蓄和定投留出位置。<br>工资到账后，按实收金额分配。</p>
+        <h1 id="demo-title">发薪先安排，<br>花钱<span>心里有数。</span></h1>
+        <p class="stage-description">按实收工资留好账单和储蓄。<br>每记一笔，就知道还剩多少能花。</p>
         <nav class="journey" aria-label="演示步骤">
-          <button type="button" class="journey-step" data-tab="plan"><span class="step-icon"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span><span><strong>发薪前做计划</strong><small>先给每一笔钱安排用途</small></span><svg class="icon step-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <button type="button" class="journey-step" data-tab="home"><span class="step-icon"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span><span><strong>查看本期预算</strong><small>实时余额和发薪计划一起看</small></span><svg class="icon step-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
           <button type="button" class="journey-step" data-tab="pay"><span class="step-icon"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg></span><span><strong>到账后按实收分配</strong><small>试试把 ¥8,000 的计划改为实收 ¥7,000</small></span><svg class="icon step-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
-          <button type="button" class="journey-step" data-tab="wallet"><span class="step-icon"><svg class="icon" aria-hidden="true"><use href="#i-envelope"/></svg></span><span><strong>花钱前看信封</strong><small>查看各项余额，记录还款和支出</small></span><svg class="icon step-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <button type="button" class="journey-step" data-tab="ledger"><span class="step-icon"><svg class="icon" aria-hidden="true"><use href="#i-envelope"/></svg></span><span><strong>查看收支流水</strong><small>日常消费、临时收入和还款都能查到</small></span><svg class="icon step-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></button>
         </nav>
         <button type="button" class="stage-reset" data-action="reset"><svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg>重置演示</button>
       </section>
@@ -59,21 +60,34 @@
           <div class="device-screen">
             <div class="ios-status" aria-hidden="true"><span>9:41</span><span class="island"></span><span class="ios-status-icons"><svg class="icon"><use href="#i-signal"/></svg><svg class="icon"><use href="#i-wifi"/></svg><svg class="icon ios-battery"><use href="#i-battery"/></svg></span></div>
             <div class="app-top"><div class="app-brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg></span>PayDing</div><button type="button" class="icon-button app-settings" data-action="settings" aria-label="演示设置" title="演示设置"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button></div>
-            <div class="phone-content" id="phone-content"></div>
-            <div class="phone-action" id="phone-action"></div>
-            <nav class="tabbar" aria-label="PayDing 导航">
-              <button type="button" data-tab="plan"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg><span>计划</span></button>
-              <button type="button" data-tab="pay"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg><span>到账</span></button>
-              <button type="button" data-tab="wallet"><svg class="icon" aria-hidden="true"><use href="#i-envelope"/></svg><span>信封</span></button>
-            </nav>
-            <div class="ios-home" aria-hidden="true"><span></span></div>
+            <div class="app-body">
+              <div class="app-surface">
+                <div class="phone-content" id="phone-content"></div>
+                <div class="phone-action" id="phone-action"></div>
+                <nav class="tabbar" aria-label="PayDing 导航">
+                  <button type="button" data-tab="home"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg><span>本期</span></button>
+                  <button type="button" data-tab="pay"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg><span>到账</span></button>
+                  <button type="button" data-tab="ledger"><svg class="icon" aria-hidden="true"><use href="#i-envelope"/></svg><span>流水</span></button>
+                </nav>
+                <div class="ios-home" aria-hidden="true"><span></span></div>
+              </div>
+              <div id="sheet" class="sheet" role="dialog" aria-labelledby="sheet-title" aria-modal="true" tabindex="-1" hidden>
+                <div class="sheet-panel">
+                  <div class="sheet-grabber" aria-hidden="true"></div>
+                  <div class="sheet-header">
+                    <h2 id="sheet-title"></h2>
+                    <button type="button" class="icon-button" data-action="close" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+                  </div>
+                  <div class="sheet-body"></div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title"></dialog>
   <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
 </body>
 </html>
