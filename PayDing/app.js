@@ -1,11 +1,16 @@
 (function () {
   'use strict';
 
-  const { actualBudget, allocate, confirmPay, demoToday, earlyBills, parseMoney, paydayAllocation, recordEntry, sampleState } = globalThis.PayDingBudget;
+  const {
+    actualBudget, allocate, confirmPay, demoToday, earlyBills, formatMoney: money, membershipStatus, parseMoney,
+    paydayAllocation, recordEntry, recordQuickEntry, sampleState, setMembership,
+  } = globalThis.PayDingBudget;
+  const { parseQuickEntry } = globalThis.PayDingQuickEntry;
   const storageKey = 'payding-demo-v1';
   const audioKey = 'payding-demo-sound';
   const main = document.querySelector('#phone-content');
   const footer = document.querySelector('#phone-action');
+  const membershipEntry = document.querySelector('[data-action="membership"]');
   const sheet = document.querySelector('#sheet');
   const appBody = sheet.parentElement;
   const sheetTitle = sheet.querySelector('#sheet-title');
@@ -16,13 +21,15 @@
   let sheetOpener;
   let sheetMotion;
   const announcer = document.querySelector('#announcer');
-  const numbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
   const escape = (value) => String(value).replace(/[&<>"']/g, (symbol) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[symbol]);
   const icon = (name, css = '') => `<svg class="icon ${css}" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
-  const num = (cents) => numbers.format(cents / 100);
-  const money = (cents) => `${cents < 0 ? '−' : ''}¥${num(Math.abs(cents))}`;
-  const labelDate = (date) => `${Number(date.slice(5, 7))} 月 ${Number(date.slice(8, 10))} 日`;
-  const valueOf = (cents) => String(cents / 100);
+  const valueOf = (cents) => money(cents, { currency: false });
+
+  function labelDate(date) {
+    const [year, month, day] = date.split('-');
+    const yearLabel = year !== state.plan.date.slice(0, 4) ? year + '年' : '';
+    return `${yearLabel}${Number(month)}月${Number(day)}日`;
+  }
 
   let state = loadState();
   let tab = 'home';
@@ -34,10 +41,10 @@
   const defaultCategories = ['餐饮', '交通', '日用', '购物', '娱乐社交', '健康', '其他'];
   const incomeCategories = ['奖金', '兼职', '礼金', '其他收入'];
   const groups = {
-    living: { label: '日常生活费', kind: 'bag', tone: 'peach', kinds: ['bag'] },
-    bills: { label: '固定账单', kind: 'house', tone: 'blue', kinds: ['house'] },
-    credit: { label: '信用还款', kind: 'card', tone: 'violet', kinds: ['card'] },
-    savings: { label: '储蓄目标', kind: 'vault', tone: 'green', kinds: ['vault', 'trend'] },
+    living: { label: '日常生活费', kinds: ['bag'] },
+    bills: { label: '固定账单', kinds: ['house'] },
+    credit: { label: '信用还款', kinds: ['card'] },
+    savings: { label: '储蓄目标', kinds: ['vault', 'trend'] },
   };
   const categories = () => state.categories ?? defaultCategories;
   let signedJustNow = false;
@@ -90,7 +97,6 @@
     } catch { /* The visual confirmation works without audio. */ }
   }
 
-  function bigAmount(value) { return `<strong class="hero-amount amount">${value < 0 ? '−' : ''}<span class="currency">¥</span>${num(Math.abs(value))}</strong>`; }
   function categoryIcon(item) { return `<span class="category-icon tone-${item.tone}">${icon(item.kind)}</span>`; }
   function section(title, right = '') { return `<div class="section-head"><h2>${title}</h2>${right}</div>`; }
 
@@ -142,7 +148,7 @@
       return {
         amount: state.received ? (excess || reserved) : totalSpent,
         caption: state.received ? (excess ? '超出预算' : '可用') : '已记消费',
-        detail: state.received ? '已记消费 ' + money(totalSpent) : '发薪前从余额扣除',
+        detail: state.received ? '已记 ' + money(totalSpent) : '',
         warning: state.received && excess > 0,
       };
     }
@@ -150,14 +156,14 @@
       const stored = rowTotal(rows.filter((row) => row.kind === 'vault'), 'used');
       const invested = used - stored;
       const detail = [reserved ? '待转入 ' + money(reserved) : '', invested ? '已定投 ' + money(invested) : ''].filter(Boolean).join(' · ');
-      return { amount: stored, caption: '已存', detail: detail || (state.received ? '' : '发薪后按实收预留') };
+      return { amount: stored, caption: '已存', detail };
     }
     const next = dueItems(key, actual)[0];
     if (next) {
       const gap = Math.max(0, next.remaining - (next.reserved ?? 0));
       const status = state.received ? (gap ? '尚未预留 ' + money(gap) : '已留足') : '';
-      return { amount: next.remaining, caption: key === 'credit' ? '待还' : '待付',
-        detail: [next.due && labelDate(next.due) + '到期', status].filter(Boolean).join(' · '),
+      return { amount: next.remaining, caption: next.due ? labelDate(next.due) + (key === 'credit' ? '还款' : '到期')
+        : key === 'credit' ? '待还' : '待付', detail: status,
         warning: state.received && gap > 0 };
     }
     return used ? { amount: used, caption: '已付' } : { caption: target ? '已处理' : '暂无待付' };
@@ -167,31 +173,44 @@
     const actual = actualBudget(state);
     const expected = allocate(state.plan.expected, state.plan.items);
     const early = earlyBills(state.plan, actual);
+    const balance = money(actual.available);
+    const payday = labelDate(state.plan.date);
+    const planAction = state.received
+      ? '<button type="button" class="text-button" data-tab="pay">查看分配</button>'
+      : '<button type="button" class="text-button" data-action="edit">编辑计划</button>';
     const rows = Object.entries(groups).map(([key, group]) => {
       const status = groupStatus(key, actual);
       const budgetItems = groupItems(key, actual);
       const target = rowTotal(key === 'savings' ? budgetItems.filter((row) => row.kind === 'vault') : budgetItems, 'target');
-      const actualAmount = status.amount === undefined ? '' : `<span class="actual-value amount">${money(status.amount)}</span>`;
-      return `<button type="button" class="budget-row wallet-row overview-row" data-group="${key}">
-        ${categoryIcon(group)}<span class="overview-content"><span class="label">${group.label}</span>
-        <span class="overview-reading${status.warning ? ' negative' : ''}">${actualAmount} <span class="overview-caption">${status.caption}</span></span>
-        ${status.detail ? `<small class="overview-detail">${status.detail}</small>` : ''}</span>
-        <span class="plan-note">${key === 'savings' ? '目标' : '计划'}<span class="amount">${money(target)}</span></span>${icon('chevron', 'chevron')}</button>`;
+      const detail = [status.caption, status.detail].filter(Boolean).join(' · ');
+      return `<button type="button" class="overview-row" data-group="${key}">
+        <span class="overview-item"><span class="overview-name">${group.label}</span>
+          <span class="overview-detail${status.warning ? ' negative' : ''}">${detail}</span></span>
+        <span class="overview-current actual-value amount${status.warning ? ' negative' : ''}"><span class="sr-only">当前 </span>${status.amount === undefined ? '—' : money(status.amount)}</span>
+        <span class="overview-plan amount"><span class="sr-only">计划 </span>${money(target)}</span>
+        ${icon('chevron', 'overview-chevron')}</button>`;
     }).join('');
     const warning = !state.received && early.rows.length && early.shortfall
       ? notice('发薪前账单缺口 ' + money(early.shortfall), early.rows.map((row) => `${escape(row.name)}${labelDate(row.due)}到期`).join('、'))
       : '';
-    return `<section class="hero balance-hero" aria-label="可自由支配余额">
-        <p class="hero-date">${icon('calendar')}本期发薪日 · ${labelDate(state.plan.date)}</p>
-        <div class="balance-heading"><div><h2 class="hero-label">${actual.available < 0 ? '可支配余额缺口' : '可自由支配余额'}</h2>${bigAmount(actual.available)}</div>
-        <span class="balance-plan">${expected.shortfall ? '预计缺口' : '预计剩余'}<strong class="amount">${money(expected.shortfall || expected.unassigned)}</strong></span></div>
-        <button class="balance-details" type="button" data-action="balance" aria-label="查看余额明细">${state.received ? '已确认实收 ' + money(state.received.amount) : '待发薪 · 预计到账 ' + money(state.plan.expected)}${icon('chevron')}</button>
+    return `<section class="home-balance" aria-labelledby="home-balance-title">
+        <h2 id="home-balance-title">${actual.available < 0 ? '可支配余额缺口' : '可自由支配余额'}</h2>
+        <div class="balance-heading">
+          <strong class="home-balance-value amount${balance.length >= 9 ? ' is-wide' : ''}">${balance}</strong>
+          <span class="balance-plan">${expected.shortfall ? '预计缺口' : '预计剩余'}<strong class="amount">${money(expected.shortfall || expected.unassigned)}</strong></span>
+        </div>
+        <button class="balance-details" type="button" data-action="balance">
+          <span class="balance-payday">${icon('calendar')}${payday}发薪</span>
+          <span class="balance-paynote">${state.received ? '实收' : '预计'} <span class="amount">${money(state.received?.amount ?? state.plan.expected)}</span></span>
+          ${icon('chevron', 'balance-chevron')}<span class="sr-only">查看余额明细</span>
+        </button>
       </section>
       ${warning}
-      ${section('本期预算', state.received
-        ? '<button type="button" class="text-button" data-tab="pay">查看分配</button>'
-        : '<button type="button" class="text-button" data-action="edit">编辑计划</button>')}
-      <section class="budget-card wallet-card" aria-label="实时金额和计划">${rows}</section>`;
+      <section class="budget-overview" aria-labelledby="budget-overview-title">
+        <div class="overview-heading"><h2 id="budget-overview-title">本期预算</h2>${planAction}</div>
+        <div class="overview-columns" aria-hidden="true"><span>项目</span><span>当前</span><span>计划</span></div>
+        ${rows}
+      </section>`;
   }
 
   function payMarkup() {
@@ -200,8 +219,8 @@
     return `<h2 class="screen-title">确认工资到账</h2><p class="screen-intro">核对实收金额，再按计划顺序预留。已经记录的项目金额会先扣除。</p>
       <form class="pay-card" id="pay-form" novalidate>
         <label class="form-label" for="actual-amount">本期实收工资</label>
-        <div class="money-field"><span aria-hidden="true">¥</span><input id="actual-amount" name="actual" inputmode="decimal" autocomplete="off" maxlength="12" value="${escape(payDraft)}" aria-describedby="pay-difference"></div>
-        <div class="amount-select" aria-label="示例工资金额">${presets.map((value) => `<button type="button" class="chip" data-preset="${value}">${money(value)}</button>`).join('')}</div>
+        ${currencyField(`<input id="actual-amount" name="actual" inputmode="decimal" autocomplete="off" maxlength="12" value="${escape(payDraft)}" aria-describedby="pay-difference">`)}
+        <div class="amount-select" aria-label="示例工资金额">${presets.map((value) => `<button type="button" class="chip amount" data-preset="${value}">${money(value)}</button>`).join('')}</div>
         <p class="difference" id="pay-difference" aria-live="polite"></p>
       </form>
       ${section('分配预览', '<span class="subtle">按计划顺序</span>')}
@@ -243,7 +262,7 @@
     const { amount, allocation } = state.received;
     return `<h2 class="screen-title">工资已分配</h2>
       <div class="result-banner${signedJustNow ? ' ding' : ''}">${icon('check')}<div><strong>到账已确认</strong><span>各项预算已按顺序预留，可记录实际付款和转入。</span></div></div>
-      <div class="result-card"><p class="form-label">实际到账</p>${bigAmount(amount)}<p class="difference ${amount < state.plan.expected ? 'is-short' : ''}">${difference(amount)}</p></div>
+      <div class="result-card"><p class="form-label">实际到账</p><strong class="result-amount amount">${money(amount)}</strong><p class="difference ${amount < state.plan.expected ? 'is-short' : ''}">${difference(amount)}</p></div>
       ${section('本期分配结果', allocation.shortfall ? `<span class="subtle">计划缺口 ${money(allocation.shortfall)}</span>` : '')}
       <section class="budget-card" aria-label="已确认的工资分配">${allocationBar(allocation.rows, 'amount')}${allocationRows(allocation, true)}</section>
       ${allocation.unassigned ? `<div class="budget-summary"><span>未分配余额</span><strong class="amount">${money(allocation.unassigned)}</strong></div>` : ''}`;
@@ -275,7 +294,7 @@
       const positive = entry.type === 'income' || entry.type === 'salary';
       const detail = [labelDate(entry.date), entry.type === 'credit' ? '信用消费' : '', entry.note].filter(Boolean).join(' · ');
       const body = `<span><strong>${escape(entryLabel(entry))}</strong><small>${escape(detail)}</small></span>
-        <strong class="amount${positive ? ' positive' : ''}">${positive ? '+' : '−'}${money(entry.amount)}</strong>`;
+        <strong class="amount${positive ? ' positive' : ''}">${money(positive ? entry.amount : -entry.amount, { showPlus: positive })}</strong>`;
       return entry.id ? `<button class="journal-row" type="button" data-entry="${escape(entry.id)}">${body}</button>`
         : `<div class="journal-row">${body}</div>`;
     }).join('');
@@ -292,6 +311,7 @@
   }
 
   function render({ focus = false, resetScroll = true } = {}) {
+    membershipEntry.textContent = membershipStatus(state).mode === 'trial' ? 'Pro 试用' : 'Pro';
     if (tab === 'home') {
       main.innerHTML = homeMarkup();
       footer.innerHTML = `${state.received ? '' : '<button type="button" class="secondary" data-tab="pay">确认工资到账</button>'}
@@ -378,7 +398,12 @@
   function field(label, name, value, options = {}) {
     const type = options.type ?? 'text';
     const attributes = options.decimal ? ' inputmode="decimal" maxlength="12"' : '';
-    return `<label class="control${options.wide ? ' wide' : ''}">${label}<input name="${name}" type="${type}" value="${escape(value)}" autocomplete="off"${attributes}${options.required ? ' required' : ''}></label>`;
+    const input = `<input name="${name}" type="${type}" value="${escape(value)}" autocomplete="off"${attributes}${options.required ? ' required' : ''}>`;
+    return `<label class="control${options.wide ? ' wide' : ''}">${label}${options.decimal ? currencyField(input) : input}</label>`;
+  }
+
+  function currencyField(input) {
+    return `<span class="currency-field amount"><span aria-hidden="true">¥</span>${input}</span>`;
   }
 
   function captureEdit() {
@@ -507,14 +532,26 @@
     const labels = { expense: '支出', income: '收入', credit: '信用消费', payment: '付款', transfer: '转入', 'credit-payment': '还款' };
     const options = type === 'income' ? incomeCategories : categories();
     const title = id ? '修改' + labels[type] : ordinary ? '记一笔' : '记录' + labels[type];
+    const { remaining, limit } = membershipStatus(state);
+    const quick = editableType ? `<form class="quick-entry" id="quick-entry-form">
+      <div class="quick-entry-heading"><label class="form-label" for="quick-entry-text">一句话记账</label>
+        <span>${remaining === null ? 'Pro · 不限次数' : `本期剩 ${remaining}/${limit} 笔`}</span></div>
+      <div class="quick-entry-controls">
+        <input id="quick-entry-text" name="sentence" type="text" maxlength="120" autocomplete="off"
+          placeholder="例如：今天午饭 36 元" aria-describedby="quick-entry-status" value="${escape(entryDraft.quickText ?? '')}" ${remaining === 0 ? 'disabled' : ''}>
+        <button type="submit" class="secondary" ${remaining === 0 ? 'disabled' : ''}>填入</button>
+      </div>
+      <p id="quick-entry-status" class="quick-entry-status" role="status" tabindex="-1">${remaining === 0
+        ? '本期快记额度已用完，仍可在下方手动记账。' : escape(entryDraft.quickMessage ?? '')}</p>
+    </form>` : '';
     const chooser = editableType ? `<div class="amount-select record-types" aria-label="记录类型">
       ${['expense', 'income', 'credit'].map((key) => `<button class="chip" type="button" data-entry-type="${key}" aria-pressed="${type === key}">${labels[key]}</button>`).join('')}</div>` : '';
     const selectedLabel = item?.name || (type === 'credit-payment' ? entryLabel(entryDraft) : '');
-    showSheet(title, `${chooser}${selectedLabel && !ordinary ? `<p>${escape(selectedLabel)}</p>` : ''}
+    showSheet(title, `${quick}${chooser}${selectedLabel && !ordinary ? `<p>${escape(selectedLabel)}</p>` : ''}
       <form id="entry-form" novalidate>
         ${ordinary ? `<fieldset class="record-categories"><legend>分类</legend><div class="amount-select">
           ${options.map((name) => `<label class="category-choice"><input type="radio" name="category" value="${escape(name)}" ${category === name ? 'checked' : ''}><span class="chip">${escape(name)}</span></label>`).join('')}</div></fieldset>` : ''}
-        <div class="sheet-grid two">${field('金额（¥）', 'amount', amount, { decimal: true, required: true })}
+        <div class="sheet-grid two">${field('金额', 'amount', amount, { decimal: true, required: true })}
           ${field('日期', 'date', date, { type: 'date', required: true })}
           ${type === 'credit' ? field('还款日期', 'due', due, { type: 'date', wide: true, required: true }) : ''}
           ${field('备注（选填）', 'note', note, { wide: true })}</div>
@@ -532,11 +569,15 @@
       : type === 'transfer' ? item.reserved : charge?.remaining;
     entryDraft = {
       type, itemId, amount: amount ? valueOf(amount) : '',
-      date: state.received && state.plan.date > demoToday ? state.plan.date : demoToday, due: '', note: '', category: '',
+      date: entryDate(), due: '', note: '', category: '',
       editableType: !existing && !itemId,
       ...(existing ? { ...existing, amount: valueOf(existing.amount) } : {}),
     };
     entryForm();
+  }
+
+  function entryDate() {
+    return state.received && state.plan.date > demoToday ? state.plan.date : demoToday;
   }
 
   function captureEntry() {
@@ -544,7 +585,34 @@
     for (const key of ['category', 'amount', 'date', 'due', 'note']) {
       if (data.has(key)) entryDraft[key] = data.get(key);
     }
+    const quickInput = document.querySelector('#quick-entry-text');
+    if (quickInput) entryDraft.quickText = quickInput.value;
     return data;
+  }
+
+  function fillQuickEntry(form) {
+    if (membershipStatus(state).remaining === 0) return;
+    const input = form.elements.sentence;
+    const result = parseQuickEntry(input.value, {
+      date: entryDate(),
+      expenseCategories: categories(),
+      incomeCategories,
+    });
+    if (result.error) {
+      input.setAttribute('aria-invalid', 'true');
+      document.querySelector('#quick-entry-status').textContent = result.error;
+      input.focus({ preventScroll: true });
+      return;
+    }
+    const { entry } = result;
+    entryDraft = {
+      ...entryDraft, ...entry, amount: valueOf(entry.amount), quickText: input.value, quickFilled: true,
+      quickMessage: entry.type === 'credit' && !entry.due
+        ? '已填入，请补充还款日期后保存。'
+        : '已填入，请核对后保存。',
+    };
+    entryForm();
+    document.querySelector('#quick-entry-status').focus({ preventScroll: true });
   }
 
   async function refreshEntryView() {
@@ -577,7 +645,11 @@
     const entry = { id: id ?? (globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36)), type, amount: actualAmount, date, note: note.trim().slice(0, 80), itemId };
     if (category) entry.category = category;
     if (type === 'credit') entry.due = due;
-    const next = recordEntry(state, entry);
+    if (entryDraft.quickFilled && membershipStatus(state).remaining === 0) {
+      error.textContent = '本期快记额度已用完，请重新打开「记一笔」后手动记录。';
+      return;
+    }
+    const next = entryDraft.quickFilled ? recordQuickEntry(state, entry) : recordEntry(state, entry);
     if (next === state) {
       error.textContent = '请核对金额。信用还款不能超过待还金额，信用消费不能改为低于已还金额。';
       return;
@@ -626,6 +698,24 @@
       <div><dt>各项尚未动用的预留</dt><dd>${money(reservedTotal)}</dd></div>
       <div><dt>可自由支配余额</dt><dd>${money(available)}</dd></div></dl>
       <h3 class="detail-heading">临时收入与直接支出</h3>${journalMarkup(entries)}`);
+  }
+
+  function openMembership() {
+    const { mode, remaining, limit } = membershipStatus(state);
+    const trial = mode === 'trial';
+    showSheet('PayDing Pro', `
+      <p class="membership-status">${trial ? '当前体验 Pro 试用' : `当前为免费版 · 本期快记剩 ${remaining}/${limit} 笔`}</p>
+      <div class="membership-card">
+        <div class="membership-plan"><h3>免费版</h3><strong class="amount">${money(0)}</strong></div>
+        <p>手动记账、流水、工资预算分配和账单管理。本期可试用 ${limit} 笔一句话记账。</p>
+      </div>
+      <div class="membership-card pro-plan">
+        <div class="membership-plan"><h3>PayDing Pro</h3><strong class="membership-price"><span class="amount">${money(990)}</span>/月 · <span class="amount">${money(6800)}</span>/年</strong></div>
+        <p><strong>已可用</strong>　不限次数的一句话记账</p>
+        <p><strong>规划中</strong>　批量导账、购买力模拟、浮动工资自动分配、跨期趋势分析</p>
+      </div>
+      <button type="button" class="primary" data-action="switch-membership">${trial ? '切换到免费版体验' : '开启 Pro 试用演示'}</button>
+      <p class="membership-disclaimer">价格和试用仅用于演示，不会产生扣费。</p>`);
   }
 
   function openSettings() {
@@ -710,6 +800,14 @@
       case 'record': returnView = null; openEntry(); break;
       case 'record-living': openEntry(); break;
       case 'categories': categorySettings(); break;
+      case 'membership': openMembership(); break;
+      case 'switch-membership':
+        state = setMembership(state, membershipStatus(state).mode === 'trial' ? 'free' : 'trial');
+        saveState();
+        render({ resetScroll: false });
+        openMembership();
+        announce(membershipStatus(state).mode === 'trial' ? '已切换到 Pro 试用。' : '已切换到免费版。');
+        break;
       case 'settings': openSettings(); break;
       case 'close': closeSheet(); break;
       case 'reset': askReset(); break;
@@ -732,7 +830,11 @@
   });
 
   document.addEventListener('input', (event) => {
-    if (event.target.id === 'actual-amount') {
+    if (event.target.id === 'quick-entry-text') {
+      event.target.removeAttribute('aria-invalid');
+      document.querySelector('#quick-entry-status').textContent = '';
+      entryDraft.quickMessage = '';
+    } else if (event.target.id === 'actual-amount') {
       payDraft = event.target.value;
       updatePayPreview();
     }
@@ -751,6 +853,7 @@
       render({ focus: true });
       announce(`工资 ${money(state.received.amount)} 已确认并分配。`);
     } else if (form.id === 'edit-form') saveEdit();
+    else if (form.id === 'quick-entry-form') fillQuickEntry(form);
     else if (form.id === 'entry-form') saveEntry();
     else if (form.id === 'categories-form') saveCategories(form);
   });

@@ -3,6 +3,9 @@
 
   const demoToday = '2026-12-01';
   const maxMoney = 99999999;
+  const freeQuickEntryLimit = 5;
+  const wholeCurrency = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
+  const fractionalCurrency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   function sampleState() {
     return {
@@ -29,6 +32,12 @@
     const [whole, fraction = ''] = amount.split('.');
     const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
     return Number.isSafeInteger(cents) && cents <= maxMoney ? cents : null;
+  }
+
+  function formatMoney(cents, { currency = true, showPlus = false } = {}) {
+    const sign = cents < 0 ? '−' : showPlus && cents > 0 ? '+' : '';
+    const formatter = cents % 100 === 0 ? wholeCurrency : fractionalCurrency;
+    return `${sign}${currency ? '¥' : ''}${formatter.format(Math.abs(cents) / 100)}`;
   }
 
   function allocate(income, items) {
@@ -145,7 +154,32 @@
     return { ...state, entries: previous ? entries.map((record) => record.id === entry.id ? entry : record) : [...entries, entry] };
   }
 
-  const api = { actualBudget, allocate, confirmPay, demoToday, earlyBills, parseMoney, paydayAllocation, recordEntry, recordUse, sampleState };
+  function membershipStatus(state) {
+    const mode = state.membership?.mode === 'free' ? 'free' : 'trial';
+    return {
+      mode,
+      remaining: mode === 'free' ? Math.max(0, freeQuickEntryLimit - (state.membership?.quickEntriesUsed ?? 0)) : null,
+      limit: freeQuickEntryLimit,
+    };
+  }
+
+  function setMembership(state, mode) {
+    if (!['free', 'trial'].includes(mode) || membershipStatus(state).mode === mode) return state;
+    return { ...state, membership: { ...state.membership, mode } };
+  }
+
+  function recordQuickEntry(state, entry) {
+    const { mode, remaining } = membershipStatus(state);
+    if (remaining === 0 || state.entries?.some((record) => record.id === entry.id)) return state;
+    const next = recordEntry(state, entry);
+    if (next === state || mode === 'trial') return next;
+    return { ...next, membership: { mode, quickEntriesUsed: (state.membership?.quickEntriesUsed ?? 0) + 1 } };
+  }
+
+  const api = {
+    actualBudget, allocate, confirmPay, demoToday, earlyBills, formatMoney, membershipStatus, parseMoney,
+    paydayAllocation, recordEntry, recordQuickEntry, recordUse, sampleState, setMembership,
+  };
   if (typeof module !== 'undefined') module.exports = api;
   else globalThis.PayDingBudget = api;
 }());

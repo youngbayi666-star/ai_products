@@ -7,9 +7,10 @@
   <meta name="description" content="PayDing 发薪日预算。按发薪周期安排预算，随手记录花费和收入。">
   <title>PayDing · 发薪日预算</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="budget.js"></script>
-  <script defer src="app.js"></script>
+  <link rel="stylesheet" href="styles.css?v=20261203-format">
+  <script defer src="budget.js?v=20261203-format"></script>
+  <script defer src="quick-entry.js?v=20261203-format"></script>
+  <script defer src="app.js?v=20261203-format"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="icon-library" aria-hidden="true" focusable="false">
@@ -59,7 +60,13 @@
         <div class="device" id="device">
           <div class="device-screen">
             <div class="ios-status" aria-hidden="true"><span>9:41</span><span class="island"></span><span class="ios-status-icons"><svg class="icon"><use href="#i-signal"/></svg><svg class="icon"><use href="#i-wifi"/></svg><svg class="icon ios-battery"><use href="#i-battery"/></svg></span></div>
-            <div class="app-top"><div class="app-brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg></span>PayDing</div><button type="button" class="icon-button app-settings" data-action="settings" aria-label="演示设置" title="演示设置"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button></div>
+            <div class="app-top">
+              <div class="app-brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-ding"/></svg></span>PayDing</div>
+              <div class="app-top-actions">
+                <button type="button" class="membership-entry" data-action="membership" aria-label="PayDing Pro 会员">Pro</button>
+                <button type="button" class="icon-button app-settings" data-action="settings" aria-label="演示设置" title="演示设置"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+              </div>
+            </div>
             <div class="app-body">
               <div class="app-surface">
                 <div class="phone-content" id="phone-content"></div>

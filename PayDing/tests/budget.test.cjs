@@ -81,3 +81,50 @@ test('a credit purchase is categorized once and affects cash only when repaid', 
   assert.equal(actualBudget(repaid).available, 57000);
   assert.equal(actualBudget(repaid).credit[0].remaining, 0);
 });
+
+const { membershipStatus, setMembership, recordQuickEntry } = require('../budget.js');
+
+test('legacy demo data defaults to Pro trial and can switch to free', () => {
+  const legacy = sampleState();
+  assert.equal(membershipStatus(legacy).mode, 'trial');
+  const free = setMembership(legacy, 'free');
+  assert.deepEqual(membershipStatus(free), { mode: 'free', remaining: 5, limit: 5 });
+  assert.equal(setMembership(free, 'unknown'), free);
+});
+
+test('free quick entry counts only newly saved records and leaves manual entry available', () => {
+  let free = setMembership(sampleState(), 'free');
+  assert.equal(recordQuickEntry(free, entry('invalid', 'income', 0)), free);
+  for (let i = 0; i < 5; i++) {
+    const record = entry('quick-' + i, 'income', 100);
+    free = recordQuickEntry(free, record);
+    assert.equal(membershipStatus(free).remaining, 4 - i);
+    assert.equal(recordQuickEntry(free, record), free);
+  }
+  assert.equal(recordQuickEntry(free, entry('sixth', 'income', 100)), free);
+  assert.equal(recordEntry(free, entry('manual', 'income', 100)).entries.length, 6);
+});
+
+test('trial saves do not spend free quota and switching plans preserves usage', () => {
+  const paid = recordQuickEntry(sampleState(), entry('trial', 'income', 100));
+  const free = setMembership(paid, 'free');
+  const used = recordQuickEntry(free, entry('free', 'expense', 100, { category: '餐饮' }));
+  let trial = setMembership(used, 'trial');
+  for (let i = 0; i < 6; i++) trial = recordQuickEntry(trial, entry('trial-' + i, 'income', 100));
+  assert.equal(trial.entries.length, 8);
+  assert.equal(membershipStatus(trial).remaining, null);
+  assert.equal(membershipStatus(setMembership(trial, 'free')).remaining, 4);
+});
+
+const { formatMoney } = require('../budget.js');
+
+test('formats every displayed amount with the same grouping, precision and sign order', () => {
+  assert.equal(formatMoney(0), '¥0');
+  assert.equal(formatMoney(120000), '¥1,200');
+  assert.equal(formatMoney(123450), '¥1,234.50');
+  assert.equal(formatMoney(-123405), '−¥1,234.05');
+  assert.equal(formatMoney(990, { showPlus: true }), '+¥9.90');
+  assert.equal(formatMoney(0, { showPlus: true }), '¥0');
+  assert.equal(formatMoney(123450, { currency: false }), '1,234.50');
+  assert.equal(parseMoney(formatMoney(123450, { currency: false })), 123450);
+});
