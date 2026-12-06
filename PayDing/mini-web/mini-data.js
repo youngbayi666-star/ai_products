@@ -5,6 +5,7 @@
   const people = { me: '我', yu: '阿予', nan: '小南', lin: '林林' };
   const voters = ['yu', 'nan', 'lin'];
   const day = 24 * 60 * 60 * 1000;
+  const publicPreview = 'https://youngbayi666-star.github.io/ai_products/PayDing/mini-web/';
 
   function teamState(state) {
     return state.teamDemo ?? {
@@ -17,6 +18,50 @@
   function updateRequest(state, request) {
     const team = teamState(state);
     return { ...state, teamDemo: { ...team, requests: team.requests.map((item) => item.id === request.id ? request : item) } };
+  }
+
+  function membersOf(team) {
+    return team.members ?? people;
+  }
+
+  function eligibleVoters(team, request) {
+    return request?.voterIds ?? voters.filter((key) => Object.hasOwn(membersOf(team), key));
+  }
+
+  function approvalThreshold(electorate) {
+    return Math.floor(electorate.length / 2) + 1;
+  }
+
+  function createTeam(state, { id, name }) {
+    const title = name.trim();
+    if (!title || title.length > 14 || !/^[a-zA-Z0-9-]{8,80}$/.test(id) ||
+        teamState(state).requests.some((request) => request.status === 'planned')) return state;
+    return { ...state, teamDemo: { id, name: title, members: { me: '我' }, requests: [] } };
+  }
+
+  function joinTeam(state, invite, displayName) {
+    const team = teamState(state);
+    const members = membersOf(team);
+    const slot = voters.find((key) => !Object.hasOwn(members, key));
+    const name = displayName.trim();
+    if (invite.id !== team.id || invite.name !== team.name || !slot || !name || name.length > 12 || Object.values(members).includes(name)) return state;
+    return { ...state, teamDemo: { ...team, members: { ...members, [slot]: name } } };
+  }
+
+  function inviteUrl(team, pageUrl) {
+    const current = new URL(pageUrl);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(current.hostname);
+    const link = !local && ['http:', 'https:'].includes(current.protocol) ? current : new URL(publicPreview);
+    link.search = '';
+    link.hash = new URLSearchParams({ invite: team.id, team: team.name }).toString();
+    return link.href;
+  }
+
+  function inviteDetails(hash) {
+    const values = new URLSearchParams(hash.replace(/^#/, ''));
+    const id = values.get('invite');
+    const name = values.get('team')?.trim();
+    return id && /^[a-zA-Z0-9-]{8,80}$/.test(id) && name && name.length <= 14 ? { id, name } : null;
   }
 
   function prepareTeam(state, now = Date.now()) {
@@ -38,30 +83,36 @@
     return draft?.title?.trim() && draft.detail?.trim() && Number.isSafeInteger(draft.amount) && draft.amount > 0 && draft.amount <= 99999999;
   }
 
-  function pendingRequest(draft, now) {
-    return { ...draft, votes: {}, reasons: {}, status: 'pending', deadline: now + day };
+  function pendingRequest(draft, electorate, now) {
+    return { ...draft, voterIds: electorate, votes: {}, reasons: {}, status: 'pending', deadline: now + day };
   }
 
   function propose(state, draft, now = Date.now()) {
     const team = teamState(state);
-    if (!validDraft(draft) || !canFund(state, draft.amount) || team.requests.some((item) => item.id === draft.id)) return state;
-    const request = pendingRequest(draft, now);
+    const electorate = eligibleVoters(team);
+    if (!electorate.length || !validDraft(draft) || !canFund(state, draft.amount) || team.requests.some((item) => item.id === draft.id)) return state;
+    const request = pendingRequest(draft, electorate, now);
     return { ...state, teamDemo: { ...team, requests: [request, ...team.requests] } };
   }
 
   function revise(state, id, draft, now = Date.now()) {
-    const request = teamState(state).requests.find((item) => item.id === id);
-    if (!request || ['booked', 'planned'].includes(request.status) || !validDraft(draft) || !canFund(state, draft.amount)) return state;
-    return updateRequest(state, pendingRequest({ ...draft, id }, now));
+    const team = teamState(state);
+    const request = team.requests.find((item) => item.id === id);
+    const electorate = eligibleVoters(team);
+    if (!request || !electorate.length || ['booked', 'planned'].includes(request.status) || !validDraft(draft) || !canFund(state, draft.amount)) return state;
+    return updateRequest(state, pendingRequest({ ...draft, id }, electorate, now));
   }
 
   function vote(state, id, actor, choice, reason = '', now = Date.now()) {
-    const request = teamState(state).requests.find((item) => item.id === id);
-    if (!request || requestStatus(request, now) !== 'pending' || !voters.includes(actor) || request.votes[actor] || !['yes', 'no'].includes(choice)) return state;
+    const team = teamState(state);
+    const request = team.requests.find((item) => item.id === id);
+    const electorate = eligibleVoters(team, request);
+    if (!request || requestStatus(request, now) !== 'pending' || !electorate.includes(actor) || request.votes[actor] || !['yes', 'no'].includes(choice)) return state;
     const votes = { ...request.votes, [actor]: choice };
     const choices = Object.values(votes);
-    const status = choices.filter((item) => item === 'yes').length >= 2 ? 'approved'
-      : choices.filter((item) => item === 'no').length >= 2 ? 'rejected' : 'pending';
+    const required = approvalThreshold(electorate);
+    const status = choices.filter((item) => item === 'yes').length >= required ? 'approved'
+      : choices.filter((item) => item === 'no').length > electorate.length - required ? 'rejected' : 'pending';
     return updateRequest(state, { ...request, votes, reasons: { ...request.reasons, [actor]: reason.trim().slice(0, 80) }, status });
   }
 
@@ -253,8 +304,9 @@
     return { state: next, added, linked };
   }
 
-  const data = { applyImport, availableImports, defer, exampleCsv, importPreview, nextMonth, people, planRequest, prepareTeam, propose,
-    readCsv, readyToReview, requestStatus, revise, rollPayday, settle, teamState, vote, voters, withdraw };
+  const data = { applyImport, approvalThreshold, availableImports, createTeam, defer, eligibleVoters, exampleCsv, importPreview,
+    inviteDetails, inviteUrl, joinTeam, membersOf, nextMonth, planRequest, prepareTeam, propose, readCsv, readyToReview,
+    requestStatus, revise, rollPayday, settle, teamState, vote, withdraw };
   if (typeof module !== 'undefined') module.exports = data;
   else globalThis.PayDingMiniData = data;
 }());

@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { actualBudget, confirmPay, recordEntry, sampleState } = require('./budget');
-const { applyImport, availableImports, defer, importPreview, planRequest, propose, readCsv, requestStatus, revise, rollPayday, settle, teamState, vote } = require('./mini-data');
+const { applyImport, availableImports, createTeam, defer, importPreview, inviteDetails, inviteUrl, joinTeam, planRequest, propose,
+  readCsv, requestStatus, revise, rollPayday, settle, teamState, vote } = require('./mini-data');
 
 const date = '2026-12-10';
 const bill = { id: 'wechat-headphones', wechatId: 'wechat-headphones', amount: 29900, date, type: 'expense', source: 'wechat' };
@@ -106,4 +107,28 @@ test('the new cycle keeps unpaid credit and does not match unrelated archived pa
   assert.equal(importPreview(next, { ...parsed, entries: [{ ...bill, date: '2027-01-10' }] }).rows[0].matches.length, 0);
   const repaid = recordEntry(next, { id: 'repaid-next', type: 'credit-payment', date: '2027-01-10', itemId: 'credit', amount: 20000 });
   assert.equal(actualBudget(repaid).credit[0].remaining, 0);
+});
+
+test('a new squad grows through invitations and approval uses its original electorate', () => {
+  const invite = { id: 'squad-2026', name: '发薪不吃土' };
+  const state = createTeam(initial(), invite);
+  assert.deepEqual(teamState(state).members, { me: '我' });
+  assert.equal(propose(state, draft, now), state);
+  const joined = joinTeam(state, invite, '阿予');
+  assert.deepEqual(teamState(joined).members, { me: '我', yu: '阿予' });
+  assert.equal(joinTeam(joined, invite, '阿予'), joined);
+  assert.equal(joinTeam(joined, { ...invite, id: 'other-squad' }, '小南'), joined);
+  const pending = propose(joined, draft, now);
+  const expanded = joinTeam(pending, invite, '小南');
+  assert.equal(vote(expanded, draft.id, 'nan', 'yes', '', now + 1), expanded);
+  assert.equal(request(vote(expanded, draft.id, 'yu', 'yes', '', now + 1)).status, 'approved');
+});
+
+test('an invitation contains squad identity only and an offline export uses the public site', () => {
+  const details = { id: 'sample-test-123', name: '月底&不吃土', amount: 65000 };
+  const shared = new URL(inviteUrl(details, 'file:///C:/PayDing.html'));
+  assert.equal(shared.origin, 'https://youngbayi666-star.github.io');
+  assert.equal(shared.pathname, '/ai_products/PayDing/mini-web/');
+  assert.deepEqual(inviteDetails(shared.hash), { id: details.id, name: details.name });
+  assert.equal(inviteDetails('#invite=http%3A%2F%2Fexample.com&team=好友'), null);
 });

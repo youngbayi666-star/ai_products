@@ -2,8 +2,9 @@
   'use strict';
 
   const { actualBudget, formatMoney: money, parseMoney } = globalThis.PayDingBudget;
-  const { applyImport, availableImports, defer, exampleCsv, importPreview, nextMonth, people, planRequest, propose, readCsv,
-    readyToReview, requestStatus, revise, rollPayday, settle, teamState, vote, voters, withdraw } = globalThis.PayDingMiniData;
+  const { applyImport, approvalThreshold, availableImports, createTeam, defer, eligibleVoters, exampleCsv, importPreview, inviteDetails,
+    inviteUrl, joinTeam, membersOf, nextMonth, planRequest, propose, readCsv, readyToReview, requestStatus, revise, rollPayday, settle,
+    teamState, vote, withdraw } = globalThis.PayDingMiniData;
   const statusLabels = { pending: '待表态', approved: '已同意 · 待付款', rejected: '建议调整', booked: '已记账',
     deferred: '等发薪再看', expired: '已过期', withdrawn: '已撤回', planned: '已排入预算' };
   const newId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -12,6 +13,7 @@
     let actor = 'me';
     let selected;
     let importData;
+    let inviteView;
     let teamFilter = 'todo';
     const votesOf = (request) => Object.values(request.votes).filter((item) => item === 'yes').length;
     const badge = (request) => {
@@ -24,6 +26,8 @@
     const requestFor = (id) => teamState(getState()).requests.find((item) => item.id === id);
     const amountText = (cents) => money(cents, { currency: false });
     const dateText = (date) => date.replace(/^(\d{4})-0?(\d+)-0?(\d+)$/, '$1年$2月$3日');
+    const currentTeam = () => teamState(getState());
+    const electorateOf = (request) => eligibleVoters(currentTeam(), request);
 
     function progress(request) {
       if (requestStatus(request) !== 'pending') return '';
@@ -31,7 +35,8 @@
       const time = request.deadline ? new Intl.DateTimeFormat('zh-CN', {
         month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
       }).format(request.deadline) : '';
-      return `已有 ${votes} 位同意，还差 ${2 - votes} 位${time ? ` · ${time} 截止` : ''}`;
+      const required = approvalThreshold(electorateOf(request));
+      return `已有 ${votes} 位同意，还差 ${Math.max(0, required - votes)} 位${time ? ` · ${time} 截止` : ''}`;
     }
 
     function requestCard(request) {
@@ -63,20 +68,104 @@
     }
 
     function teamMarkup() {
-      const team = teamState(getState());
+      const team = currentTeam();
+      const members = membersOf(team);
+      const joined = Object.keys(members).length - 1;
+      const sample = !team.members;
       const shared = team.requests.filter((request) => request.deadline || request.afterPay === undefined);
-      const todo = shared.filter((request) => requestStatus(request) === 'pending' && !request.votes[actor]);
+      const todo = shared.filter((request) => requestStatus(request) === 'pending' && electorateOf(request).includes(actor) && !request.votes[actor]);
       const requests = actor === 'me' ? team.requests : teamFilter === 'todo' ? todo : shared;
       const filters = actor === 'me' ? '<h2>我的申请</h2>' : `<div class="amount-select" aria-label="小队申请列表">
         <button type="button" class="chip" data-mini="team-filter" data-key="todo" aria-pressed="${teamFilter === 'todo'}">待我表态 · ${todo.length}</button>
         <button type="button" class="chip" data-mini="team-filter" data-key="all" aria-pressed="${teamFilter === 'all'}">申请记录</button></div>`;
-      return `<div class="mini-page-head"><h2 class="screen-title">预算小队</h2>${control('新建小队', 'new-team', 'text-button')}</div>
-        <section class="mini-team-card"><div class="mini-team-heading"><span class="mini-team-mark">${icon('team')}</span><div><h3>${escape(team.name)}</h3><p>4 位演示成员 · 两位队友同意即可通过</p></div></div>
-        <div class="mini-team-bottom"><div class="mini-avatars">${Object.values(people).map((name, index) => `<span class="mini-avatar avatar-${index}">${name.at(-1)}</span>`).join('')}</div>${control('审批规则', 'team-rules', 'text-button')}</div></section>
-        <div class="section-head"><h2>体验身份</h2><span class="subtle">切换队友表态</span></div>
-        <div class="mini-actors" aria-label="体验身份">${Object.entries(people).map(([id, name]) => `<button type="button" class="chip" data-mini="actor" data-key="${id}" aria-pressed="${actor === id}">${name}</button>`).join('')}</div>
+      const teamHint = sample ? '4 位体验成员 · 可切换身份' : joined ? `${joined + 1} 位成员 · 已加入 ${joined} 位好友` : '等待好友接受邀请';
+      const invite = actor === 'me' && (sample || joined < 3)
+        ? control(sample ? '建队发邀请' : '邀请微信好友', sample ? 'new-team' : 'invite', 'mini-wechat') : '';
+      return `<div class="mini-page-head"><h2 class="screen-title">预算小队</h2>${invite}</div>
+        <section class="mini-team-card"><div class="mini-team-heading"><span class="mini-team-mark">${icon('team')}</span><div><h3>${escape(team.name)}</h3><p>${teamHint}</p></div></div>
+        <div class="mini-team-bottom"><div class="mini-avatars" aria-label="小队成员">${Object.values(members).map((name, index) => `<span class="mini-avatar avatar-${index}" title="${escape(name)}">${escape(Array.from(name).at(-1))}</span>`).join('')}</div>${control('审批规则', 'team-rules', 'text-button')}</div></section>
+        ${joined ? `<div class="section-head"><h2>体验身份</h2><span class="subtle">切换队友表态</span></div>
+        <div class="mini-actors" aria-label="体验身份">${Object.entries(members).map(([id, name]) => `<button type="button" class="chip" data-mini="actor" data-key="${id}" aria-pressed="${actor === id}">${escape(name)}</button>`).join('')}</div>` : ''}
         <div class="section-head mini-request-heading">${filters}</div>
-        ${requests.map(requestCard).join('') || '<div class="budget-card mini-empty">这里暂时没有申请。</div>'}`;
+        ${requests.map(requestCard).join('') || `<div class="budget-card mini-empty">${joined ? '这里暂时没有申请。' : '第一位好友加入后，就可以发起小队申请。'}</div>`}`;
+    }
+
+    function teamFooter() {
+      return actor === 'me' && eligibleVoters(currentTeam()).length ? control('申请额外支出', 'apply', 'primary') : '';
+    }
+
+    function inviteCard(team, subtitle) {
+      return `<div class="mini-invite-card"><span class="mini-team-mark">${icon('team')}</span><div><span class="mini-invite-brand">PayDing · 小队邀请</span>
+        <strong>${escape(team.name)}</strong><p>${subtitle}</p></div></div>`;
+    }
+
+    function showInvite() {
+      const team = currentTeam();
+      if (!team.members || eligibleVoters(team).length >= 3) return;
+      const url = inviteUrl(team, location.href);
+      showSheet('邀请微信好友', `${inviteCard(team, '好友打开邀请后，点「加入小队」。')}
+        <div class="sheet-grid">${control('发给微信好友', 'share-invite', 'mini-wechat')}
+          <label class="control mini-invite-link">邀请链接<input id="mini-invite-url" value="${escape(url)}" readonly></label>
+          ${control('复制邀请链接', 'copy-invite')}${control('体验好友打开邀请', 'preview-invite', 'text-button')}</div>
+        <p id="mini-invite-status" class="mini-form-note" role="status"></p>`);
+    }
+
+    async function copyInvitation() {
+      const input = document.querySelector('#mini-invite-url');
+      if (!input) return;
+      const feedback = document.querySelector('#mini-invite-status');
+      try {
+        await navigator.clipboard.writeText(input.value);
+        feedback.textContent = '邀请链接已复制，可粘贴到微信聊天。';
+      } catch {
+        if (!input.isConnected) return;
+        input.focus();
+        input.select();
+        let copied = false;
+        try { copied = document.execCommand('copy'); } catch { /* Manual copy remains available. */ }
+        feedback.textContent = copied ? '邀请链接已复制，可粘贴到微信聊天。' : '请复制选中的链接，然后在微信聊天中发送。';
+      }
+    }
+
+    async function shareInvitation() {
+      const team = currentTeam();
+      const data = { title: `加入 PayDing 小队「${team.name}」`, url: inviteUrl(team, location.href) };
+      const feedback = document.querySelector('#mini-invite-status');
+      if (!navigator.share || (navigator.canShare && !navigator.canShare(data))) { await copyInvitation(); return; }
+      try {
+        feedback.textContent = '请在系统分享菜单中选择微信好友。';
+        await navigator.share(data);
+        feedback.textContent = '邀请链接已交给系统分享。';
+      } catch (cause) {
+        if (!feedback.isConnected) return;
+        if (cause.name === 'AbortError') feedback.textContent = '已取消分享。';
+        else await copyInvitation();
+      }
+    }
+
+    function inviteAccepted(invite, local) {
+      showSheet(local ? '好友已加入' : '已接受邀请', `${inviteCard(invite, local ? '小队成员已更新。' : '接受结果已记录在当前浏览器。')}
+        ${local ? control('回到小队', 'team-after-invite', 'primary') : `<p>这是网页演示版，接受结果不会跨设备同步。</p>${control('完成', 'close-invite', 'primary')}`}`);
+    }
+
+    function openInvite(invite, simulate = false) {
+      if (!invite) return;
+      inviteView = { invite, simulate };
+      if (!simulate && getState().joinedInvites?.includes(invite.id)) { inviteAccepted(invite, false); return; }
+      const limit = eligibleVoters(currentTeam()).length;
+      const join = simulate ? `<form id="mini-join-form" novalidate>${field('好友昵称', 'name', `微信好友 ${limit + 1}`, { required: true })}
+        ${error}<button type="submit" class="primary">加入小队</button></form>` : `${control('加入小队', 'accept-invite', 'primary')}
+        <p class="mini-form-note">网页版演示 · 接受邀请记录保存在当前浏览器。</p>`;
+      showSheet(simulate ? '好友视角 · 小队邀请' : '加入预算小队', `${inviteCard(invite, '一起为计划外的花费把把关。')}${join}`);
+    }
+
+    async function finishInvite() {
+      if (inviteDetails(location.hash)) {
+        const url = new URL(location.href);
+        url.hash = '';
+        history.replaceState(null, '', url);
+      }
+      await closeSheet();
     }
 
     function requestPanel() {
@@ -85,7 +174,9 @@
       if (!request) return;
       const status = requestStatus(request);
       const owner = actor === 'me';
-      const canVote = !owner && status === 'pending' && !request.votes[actor];
+      const electorate = electorateOf(request);
+      const members = membersOf(currentTeam());
+      const canVote = !owner && electorate.includes(actor) && status === 'pending' && !request.votes[actor];
       const canBook = owner && ['approved', 'planned'].includes(status);
       const review = owner && readyToReview(state, request);
       const showImpact = owner && !['booked', 'withdrawn', 'planned'].includes(status) && (status !== 'deferred' || review);
@@ -106,8 +197,8 @@
           ${delay ? control('下次发薪再看', 'defer') : ''}
           ${!['booked', 'withdrawn'].includes(status) ? control(status === 'planned' ? '取消预留' : '撤回申请', 'withdraw', 'text-button') : ''}</div>`;
       }
-      const voteLog = request.deadline || Object.keys(request.votes).length ? `<div class="mini-votes">${voters.map((id) =>
-        `<div><div class="mini-line"><span>${people[id]}</span><span class="subtle">${({ yes: '同意', no: '建议暂缓' })[request.votes[id]] ?? '未表态'}</span></div>
+      const voteLog = request.deadline || Object.keys(request.votes).length ? `<div class="mini-votes">${electorate.map((id) =>
+        `<div><div class="mini-line"><span>${escape(members[id])}</span><span class="subtle">${({ yes: '同意', no: '建议暂缓' })[request.votes[id]] ?? '未表态'}</span></div>
         ${request.reasons?.[id] ? `<p>${escape(request.reasons[id])}</p>` : ''}</div>`).join('')}</div>` : '';
       showSheet('预算申请', `<div class="mini-detail"><div class="mini-line"><strong>${escape(request.title)}</strong><strong class="amount">${money(request.paidAmount ?? request.amount)}</strong></div>
         <div class="mini-state-line">${badge(request)}${progress(request) ? `<small>${progress(request)}</small>` : ''}</div>
@@ -140,7 +231,8 @@
         <label class="control wide">为什么想买<textarea name="detail" rows="2" maxlength="80" required>${escape(request.detail || '')}</textarea></label>
         ${field('备选方案（选填）', 'alternative', request.alternative || '', { wide: true })}</div>
         ${impactPanel(request.amount)}${error}<p class="mini-form-note">队友会看到用途、金额、理由和备选方案。</p>
-        <div class="sheet-grid"><button type="submit" class="primary">${request.id ? '重新发给小队' : '发给小队'}</button>
+        <div class="sheet-grid">${electorateOf().length ? `<button type="submit" class="primary">${request.id ? '重新发给小队' : '发给小队'}</button>` :
+          control('先邀请一位微信好友', 'invite', 'primary')}
         ${request.id ? '' : '<button type="submit" class="secondary" value="defer">下次发薪再看</button>'}</div></form>`);
     }
 
@@ -216,11 +308,21 @@
       if (form.id === 'mini-team-form') {
         const name = String(values.get('name')).trim().slice(0, 14);
         if (!name) { setError('请输入小队名称。'); return; }
-        if (teamState(state).requests.some((request) => request.status === 'planned')) { setError('请先记账或取消当前小队已排入预算的申请。'); return; }
-        setState({ ...state, teamDemo: { id: newId(), name, requests: [] } });
+        const next = createTeam(state, { id: newId(), name });
+        if (next === state) { setError('请先记账或取消当前小队已排入预算的申请。'); return; }
+        setState(next);
         actor = 'me';
-        await closeSheet();
-        navigate('team');
+        render({ resetScroll: false });
+        showInvite();
+      } else if (form.id === 'mini-join-form' && inviteView?.simulate) {
+        const { invite } = inviteView;
+        const name = String(values.get('name')).trim();
+        const next = joinTeam(state, invite, name);
+        if (next === state) { setError('请输入 1 至 12 个字的未使用昵称，或检查小队是否已满。'); return; }
+        setState(next);
+        actor = 'me';
+        render({ resetScroll: false });
+        inviteAccepted(invite, true);
       } else if (form.id === 'mini-apply-form') {
         const key = form.dataset.key;
         const draft = { id: key || newId(), title: String(values.get('title')).trim().slice(0, 40), amount: parseMoney(values.get('amount')),
@@ -263,8 +365,24 @@
       switch (mini) {
         case 'actor': actor = key; teamFilter = 'todo'; render({ resetScroll: false }); document.querySelector(`[data-mini="actor"][data-key="${actor}"]`)?.focus({ preventScroll: true }); break;
         case 'team-filter': teamFilter = key; render({ resetScroll: false }); document.querySelector(`[data-mini="team-filter"][data-key="${key}"]`)?.focus({ preventScroll: true }); break;
-        case 'new-team': showSheet('新建演示小队', `<p>新队伍沿用三位示例好友。原小队的付款流水会保留。</p><form id="mini-team-form" novalidate>${field('小队名称', 'name', '', { required: true })}${error}<button type="submit" class="primary">创建小队</button></form>`); break;
-        case 'team-rules': showSheet('审批规则', '<p>申请发出后开放 24 小时。发起人之外每人一票，两票同意即可通过，两票建议暂缓可调整后重发。工资、个人余额和其他流水仅本人可见。</p>'); break;
+        case 'new-team': showSheet('建队发邀请', `<form id="mini-team-form" novalidate>${field('小队名称', 'name', '', { required: true })}
+          <p class="mini-form-note">好友接受微信邀请后加入。第一位好友加入后可以发申请。</p>${error}<button type="submit" class="mini-wechat">生成微信邀请</button></form>`); break;
+        case 'invite': showInvite(); break;
+        case 'share-invite': shareInvitation(); break;
+        case 'copy-invite': copyInvitation(); break;
+        case 'preview-invite': openInvite(currentTeam(), true); break;
+        case 'accept-invite': {
+          if (!inviteView || inviteView.simulate) break;
+          const { invite } = inviteView;
+          const joined = new Set(state.joinedInvites ?? []);
+          joined.add(invite.id);
+          setState({ ...state, joinedInvites: [...joined] });
+          inviteAccepted(invite, false);
+          break;
+        }
+        case 'team-after-invite': closeSheet().then(() => navigate('team')); break;
+        case 'close-invite': finishInvite(); break;
+        case 'team-rules': showSheet('审批规则', '<p>申请发出后开放 24 小时。发起人之外，当时已经加入的队友一人一票，过半同意即可通过。工资、个人余额和其他流水仅本人可见。体验小队最多四人。</p>'); break;
         case 'apply': openApplication(); break;
         case 'team': navigate('team'); break;
         case 'request': selected = key; requestPanel(); break;
@@ -321,7 +439,8 @@
       }
     }
 
-    return { homeMarkup, paydayMarkup, teamMarkup, handleClick, handleInput, handleSubmit, loadFile, resetRole: () => { actor = 'me'; } };
+    return { homeMarkup, paydayMarkup, teamMarkup, teamFooter, handleClick, handleInput, handleSubmit, loadFile,
+      readInvite: () => openInvite(inviteDetails(location.hash)), resetRole: () => { actor = 'me'; } };
   }
 
   globalThis.PayDingMini = { create };

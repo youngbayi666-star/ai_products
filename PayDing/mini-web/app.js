@@ -334,8 +334,7 @@
       updatePayPreview();
     } else if (tab === 'team') {
       main.innerHTML = mini.teamMarkup();
-      footer.innerHTML = main.querySelector('[data-mini="actor"][data-key="me"][aria-pressed="true"]')
-        ? '<button type="button" class="primary" data-mini="apply">申请额外支出</button>' : '';
+      footer.innerHTML = mini.teamFooter();
     } else {
       main.innerHTML = ledgerMarkup();
       footer.innerHTML = '<button type="button" class="primary" data-action="record">记一笔</button>';
@@ -927,4 +926,6 @@
   window.visualViewport?.addEventListener('scroll', fitSheetToViewport, { passive: true });
   saveState();
   render();
+  mini.readInvite();
+  window.addEventListener('hashchange', mini.readInvite);
 }());

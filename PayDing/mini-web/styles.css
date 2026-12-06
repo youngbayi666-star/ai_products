@@ -475,4 +475,15 @@ button.journal-row:hover { background: var(--surface-tint); }
 .mini-vote-form .amount-select { margin: 0; }
 .sheet .mini-form-note { font-size: var(--text-sm); color: var(--muted); margin-block: 3px 8px; }
 .control textarea { width: 100%; min-width: 0; min-height: 52px; resize: vertical; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-tint); color: var(--ink); font: inherit; padding: 8px; }
+
+.mini-wechat { min-height: 44px; padding: 6px 11px; border: 1px solid var(--mini-green); border-radius: 12px; background: var(--mini-green); color: white; font-weight: 700; }
+.mini-wechat:hover { background: #096a4a; }
+.mini-page-head .mini-wechat { flex: none; font-size: var(--text-sm); }
+#mini-team-form > .mini-wechat { width: 100%; }
+.mini-invite-card { display: flex; align-items: flex-start; gap: 11px; padding: 13px; margin-bottom: 13px; background: #edf5fc; border: 1px solid #d3e3ee; border-radius: 15px; }
+.mini-invite-card > div { min-width: 0; }
+.mini-invite-card strong { display: block; margin-block: 3px; font-size: 1.15rem; overflow-wrap: anywhere; }
+.mini-invite-brand { color: var(--muted); font-size: var(--text-xs); }
+.sheet .mini-invite-card p { margin: 0; font-size: var(--text-sm); }
+.control.mini-invite-link input { direction: ltr; font-size: var(--text-xs); }
 @media (min-height: 800px) { .journey { margin-top: 24px; } }
