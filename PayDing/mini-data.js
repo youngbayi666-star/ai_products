@@ -5,7 +5,7 @@
   const people = { me: '我', yu: '阿予', nan: '小南', lin: '林林' };
   const voters = ['yu', 'nan', 'lin'];
   const day = 24 * 60 * 60 * 1000;
-  const publicPreview = 'https://youngbayi666-star.github.io/ai_products/PayDing/mini-web/';
+  const publicPreview = 'https://youngbayi666-star.github.io/ai_products/PayDing/';
 
   function teamState(state) {
     return state.teamDemo ?? {
@@ -51,7 +51,8 @@
   function inviteUrl(team, pageUrl) {
     const current = new URL(pageUrl);
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(current.hostname);
-    const link = !local && ['http:', 'https:'].includes(current.protocol) ? current : new URL(publicPreview);
+    const publicSite = new URL(publicPreview);
+    const link = !local && current.origin !== publicSite.origin && ['http:', 'https:'].includes(current.protocol) ? current : publicSite;
     link.search = '';
     link.hash = new URLSearchParams({ invite: team.id, team: team.name }).toString();
     return link.href;

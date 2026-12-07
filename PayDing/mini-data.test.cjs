@@ -128,7 +128,8 @@ test('an invitation contains squad identity only and an offline export uses the 
   const details = { id: 'sample-test-123', name: '月底&不吃土', amount: 65000 };
   const shared = new URL(inviteUrl(details, 'file:///C:/PayDing.html'));
   assert.equal(shared.origin, 'https://youngbayi666-star.github.io');
-  assert.equal(shared.pathname, '/ai_products/PayDing/mini-web/');
+  assert.equal(shared.pathname, '/ai_products/PayDing/');
+  assert.equal(inviteUrl(details, shared.origin + '/ai_products/PayDing/mini-web/?old=1'), shared.href);
   assert.deepEqual(inviteDetails(shared.hash), { id: details.id, name: details.name });
   assert.equal(inviteDetails('#invite=http%3A%2F%2Fexample.com&team=好友'), null);
 });

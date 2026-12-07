@@ -10,7 +10,7 @@
 
 ## 运行和复测
 
-进入 [mini-web](../mini-web/README.md)，打开 `index.html`，或用 `node export.cjs PayDing.html` 导出可转发的单文件。运行 `node --test mini-data.test.cjs tests/*.test.cjs` 验证预算、快记、申请和邀请。
+进入 [PayDing](../README.md)，打开 `index.html`，或用 `node export.cjs PayDing.html` 导出可转发的单文件。运行 `node --test mini-data.test.cjs tests/*.test.cjs` 验证预算、快记、申请和邀请。
 
 演示从「小队 → 建队发邀请」开始。用「体验好友打开邀请」完成加入，再从「本期」申请一笔 ¥299 的支出，确认 ¥650 的示例余额在付款后降至 ¥351。用「下次发薪再看」走一遍延期方案。
 
@@ -18,4 +18,4 @@
 
 2026 年 12 月 13 日提交电子幻灯片和展示用 Demo 或视频。12 月 20 日提交 PDF 报告、Demo 源码 ZIP 和一页运行说明。路演为 10 分钟展示和 2 分钟问答，至少 3 人主讲，9 人全程在台上。
 
-[产品背景](PRODUCT.md) · [预算申请设计](../mini-web/预算申请设计.md) · [设计系统](../design-system/payding/MASTER.md)
+[产品背景](PRODUCT.md) · [预算申请设计](../预算申请设计.md) · [设计系统](../design-system/payding/MASTER.md)
