@@ -8,6 +8,6 @@
 
 从「小队 → 建队发邀请」创建仅有发起人的队伍。支持系统分享的设备可在分享菜单里选择微信，也可以复制邀请链接到好友聊天。收件人打开链接、点击「加入小队」后，接受结果保存在自己的浏览器里。演示时选「体验好友打开邀请」，可以在同一浏览器里看见小队成员变化，并切换身份继续表态。
 
-运行 `node --test mini-data.test.cjs` 可验证申请、延期和账单关联规则。交互和边界规则见 [预算申请设计](预算申请设计.md)。
+运行 `node --test mini-data.test.cjs tests/*.test.cjs` 可验证预算、快记、申请、账单关联和小队邀请。交互和边界规则见 [预算申请设计](预算申请设计.md)。
 
-[原始线上版本](https://youngbayi666-star.github.io/ai_products/PayDing/)
+[当前线上演示](https://youngbayi666-star.github.io/ai_products/PayDing/mini-web/)
