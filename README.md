@@ -1,6 +1,12 @@
 # ai_products
 A growing home for AI product ideas, prototypes, and ongoing builds.
 
+## PayDing 发薪日账本
+
+[打开在线版](https://youngbayi666-star.github.io/ai_products/PayDing/) · [产品介绍与使用说明](PayDing/README.md)
+
+查看发薪前还能花多少钱、管理工资和资金计划，并记录日常收支。
+
 ## Music festival AIGC interaction
 
 [Open the ECHO WAVE prototype](https://youngbayi666-star.github.io/ai_products/music_festival/) · [Source and setup](music_festival/README.md)
