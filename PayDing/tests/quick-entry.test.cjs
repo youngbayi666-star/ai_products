@@ -41,8 +41,14 @@ test('matches a custom category and requires one unambiguous positive amount', (
   }
 });
 
-test('rejects invalid dates and leaves AA and repayments for their own flows', () => {
-  for (const input of ['2月30日买咖啡36元', '4人聚餐AA垫付320元', '信用卡还款300元', '工资到账7000元']) {
+test('rejects invalid dates and leaves AA and salary for their own flows', () => {
+  for (const input of ['2月30日买咖啡36元', '4人聚餐AA垫付320元', '工资到账7000元']) {
     assert.ok(parse(input).error, input);
   }
+});
+
+test('recognizes credit repayment as repayment rather than expense', () => {
+  const result = parse('今天还了800元花呗');
+  assert.equal(result.entry.type, 'repayment');
+  assert.equal(result.entry.amount, 80000);
 });

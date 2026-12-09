@@ -33,10 +33,10 @@
     return previousDay(month + '-01').slice(0, 7);
   }
 
-  function nextMonthDate(date) {
+  function nextMonthDate(date, anchorDay = Number(date.slice(-2))) {
     const [year, month, day] = date.split('-').map(Number);
     const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-    return new Date(Date.UTC(year, month, Math.min(day, lastDay))).toISOString().slice(0, 10);
+    return new Date(Date.UTC(year, month, Math.min(anchorDay, lastDay))).toISOString().slice(0, 10);
   }
 
   function money(value, zero = false) {
@@ -121,13 +121,33 @@
     const allocationGap = rows.reduce((total, row) => total + row.gap, 0);
     const reserved = rows.reduce((total, row) => total + row.reserved, 0);
     const { plan, salary } = profile;
-    const plannedHorizon = plan ? (salary ? plan.nextPayday || nextMonthDate(plan.payday) : plan.payday) : date;
+    const plannedHorizon = plan ? (salary ? plan.nextPayday || (plan.payday ? nextMonthDate(plan.payday) : '') : plan.payday) : date;
     const horizon = plannedHorizon > date ? plannedHorizon : date;
     const earlyBills = rows.filter((row) => isRigid(row) && row.due && row.due <= horizon && row.gap > 0).sort(byDue);
     const uncovered = earlyBills.reduce((total, row) => total + row.gap, 0);
     const available = cash - reserved - uncovered;
+    const necessaryRemaining = rows.filter(isRigid).reduce((total, row) => total + row.outstanding, 0);
+    const goalsRemaining = rows.filter((row) => ['saving', 'invest'].includes(row.kind) && !row.stopped)
+      .reduce((total, row) => total + row.outstanding, 0);
+    const discretionary = Math.max(0, cash - necessaryRemaining - goalsRemaining);
+    const essentialShortfall = Math.max(0, necessaryRemaining - Math.max(0, cash));
+    const planShortfall = Math.max(0, necessaryRemaining + goalsRemaining - cash);
+    let actualCash = Math.max(0, cash);
+    const priority = [...rows].sort((a, b) => (isRigid(a) ? 0 : a.kind === 'daily' ? 2 : 1) - (isRigid(b) ? 0 : b.kind === 'daily' ? 2 : 1) || (isRigid(a) && isRigid(b) ? byDue(a, b) : 0));
+    let protectedUnreserved = necessaryRemaining;
+    for (const row of priority.filter(isRigid)) {
+      row.actualReserved = Math.min(row.reserved, actualCash);
+      actualCash -= row.actualReserved;
+      protectedUnreserved -= row.actualReserved;
+    }
+    actualCash = Math.max(0, actualCash - protectedUnreserved);
+    for (const row of priority.filter((item) => !isRigid(item))) {
+      row.actualReserved = Math.min(row.reserved, actualCash);
+      actualCash -= row.actualReserved;
+    }
     return { cash, available, free: Math.max(0, available), shortfall: Math.max(0, -available),
-      reserved, uncovered, earlyBills, rows, targetTotal, allocationGap };
+      reserved, uncovered, earlyBills, rows, targetTotal, allocationGap,
+      necessaryRemaining, goalsRemaining, discretionary, essentialShortfall, planShortfall };
   }
 
   function homeStatus(profile, budget, date) {
@@ -139,7 +159,7 @@
     const canEstimate = Boolean(scheduledPayday && scheduledPayday > date);
     let action = 'entry';
     if (!plan) action = 'plan';
-    else if (!salary && plan.payday <= date) action = 'salary';
+    else if (!salary && plan.payday && plan.payday <= date) action = 'salary';
     else if (budget.shortfall > 0 && budget.earlyBills.length) action = 'dueBills';
     else if (salary && plan.nextPayday && plan.nextPayday <= date) action = 'nextCycle';
     else if (salary && budget.allocationGap > 0) action = 'allocation';
@@ -168,7 +188,7 @@
     const oldSalary = profile.entries.filter(({ type, id }) => type !== 'salary' || id !== profile.salary?.id);
     const projected = { ...profile, salary: { allocation }, entries: [...oldSalary, { type: 'salary', amount, date }] };
     const available = getBudget(projected, date).available;
-    return { rows, amount, expected, difference: amount - expected, shortfall, unassigned, available, targetTotal, allocation };
+    return { rows, amount, expected, difference: amount - expected, shortfall, unassigned, available, discretionary:getBudget(projected, date).discretionary, targetTotal, allocation };
   }
 
   function previewSalary(state, actorId, amount, date = dateKey()) {
@@ -203,12 +223,13 @@
     const budget = getBudget(profile, date);
     const home = homeStatus(profile, budget, date);
     const item = matchingItem(budget.rows.filter(({ kind }) => kind === 'daily'), entry);
-    const budgetRemaining = item?.reserved ?? 0;
+    const budgetRemaining = item?.actualReserved ?? 0;
     const amount = money(entry.amount, true) ? entry.amount : 0;
-    const remainder = budget.available - Math.max(0, amount - budgetRemaining);
+    const remainder = budget.discretionary - amount;
     const budgetStatus = !item ? 'unconfigured' : amount > budgetRemaining ? 'exceeded' : 'within';
-    return { overBudget: amount > budgetRemaining, budgetStatus, requiresApproval: amount > 0 && budgetStatus !== 'within',
-      fundingGap: Math.max(0, -remainder), remaining: remainder, budgetRemaining, available: budget.available,
+    const incomplete = !profile.plan || profile.plan.openingKnown === false || profile.plan.fixedStatus === 'unknown' || profile.plan.creditStatus === 'unknown' || home.missingDueDates > 0;
+    return { overBudget: Boolean(item && amount > budgetRemaining), budgetStatus, requiresApproval: amount > 0 && (budgetStatus === 'exceeded' || (!incomplete && remainder < 0)), incomplete,
+      fundingGap: Math.max(0, -remainder), remaining: remainder, budgetRemaining, available: budget.discretionary,
       itemId: item?.id ?? '', needsCashReview: !home.canEstimate || home.missingDueDates > 0 };
   }
 
@@ -223,7 +244,9 @@
       const due = item.due || '';
       requireInput(!due || validDate(due), '请检查预算项目的到期日。');
       ids.add(item.id);
-      return { id: item.id, name, kind: item.kind, target: item.target, due };
+      const repeatDay = item.repeatDay;
+      requireInput(repeatDay == null || (Number.isInteger(repeatDay) && repeatDay >= 1 && repeatDay <= 31 && due), '请检查每月重复日期。');
+      return { id: item.id, name, kind: item.kind, target: item.target, due, ...(repeatDay ? { repeatDay } : {}), ...(item.monthly ? { monthly:true } : {}) };
     });
   }
 
@@ -247,7 +270,7 @@
   function savePlan(profile, action, date) {
     const openingDate = action.openingDate ?? profile.openingDate ?? date;
     requireInput(validDate(openingDate) && openingDate <= date, '请选择有效的期初日期。');
-    requireInput(money(action.opening, true) && money(action.expected, true) && validDate(action.payday),
+    requireInput(money(action.opening, true) && money(action.expected, true) && (validDate(action.payday) || (profile.plan && !action.payday)),
       '请输入有效的现金、预计工资和发薪日期。');
     const nextPayday = action.nextPayday ?? profile.plan?.nextPayday ?? '';
     requireInput(!nextPayday || (validDate(nextPayday) && nextPayday > action.payday), '下一期发薪日应晚于本期发薪日。');
@@ -259,9 +282,57 @@
     const id = profile.plan?.id ?? 'cycle-1';
     profile.opening += openingChange;
     profile.openingDate = openingDate;
-    profile.plan = { id, opening: action.opening, openingDate, payday: action.payday, nextPayday, expected: action.expected,
+    const paydayDay = action.paydayDay ?? profile.plan?.paydayDay;
+    requireInput(paydayDay == null || (Number.isInteger(paydayDay) && paydayDay >= 1 && paydayDay <= 31), '请检查每月发薪日。');
+    profile.plan = { ...profile.plan, id, opening: action.opening, openingDate, openingKnown:action.openingKnown ?? true, payday: action.payday, nextPayday, expected: action.expected, expectedKnown:action.expectedKnown ?? true, ...(paydayDay ? { paydayDay } : {}),
       items, carry: profile.plan?.carry ?? {} };
     return id;
+  }
+
+  function completeOnboarding(profile, action, date) {
+    requireInput(!profile.plan, '已有计划，请使用计划设置。');
+    requireInput(action.opening == null || money(action.opening, true), '请检查当前资金。');
+    requireInput(action.expected == null || money(action.expected, true), '请检查预计工资。');
+    requireInput(action.paydayDay == null || (Number.isInteger(action.paydayDay) && action.paydayDay >= 1 && action.paydayDay <= 31), '请检查发薪日。');
+    requireInput(['known','none','unknown'].includes(action.fixedStatus) && ['known','none','unknown'].includes(action.creditStatus), '请检查填写状态。');
+    const items = cleanItems(action.items || []);
+    const anchor = action.monthEnd ? 31 : action.paydayDay;
+    let payday = '';
+    if (anchor && !action.irregular) {
+      const [year, month] = date.split('-').map(Number);
+      const day = Math.min(anchor, new Date(Date.UTC(year, month, 0)).getUTCDate());
+      payday = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+      if (payday < date) payday = nextMonthDate(payday, anchor);
+    }
+    profile.opening = action.opening ?? 0;
+    profile.openingDate = date;
+    profile.plan = { id:'cycle-1', opening:profile.opening, openingDate:date, openingKnown:action.opening != null,
+      payday, nextPayday:payday ? nextMonthDate(payday, anchor) : '', ...(anchor ? {paydayDay:anchor} : {}),
+      monthEnd:Boolean(action.monthEnd), irregular:Boolean(action.irregular), expected:action.expected ?? 0,
+      expectedKnown:action.expected != null, fixedStatus:action.fixedStatus, creditStatus:action.creditStatus, items, carry:{} };
+    return profile.plan.id;
+  }
+
+  function updateSalaryPlan(profile, action, date) {
+    requireInput(profile.plan, '请先完成账本设置。');
+    requireInput(action.expected == null || money(action.expected, true), '请检查预计工资。');
+    requireInput(action.paydayDay == null || (Number.isInteger(action.paydayDay) && action.paydayDay >= 1 && action.paydayDay <= 31), '请检查发薪日。');
+    requireInput(!action.nextDate || (validDate(action.nextDate) && action.nextDate >= date), '请选择今天或之后的下次发薪日期。');
+    const plan = profile.plan;
+    const anchor = action.irregular ? null : action.monthEnd ? 31 : action.paydayDay;
+    let next = '';
+    if (anchor) {
+      const [y,m] = date.split('-').map(Number);
+      next = `${y}-${String(m).padStart(2,'0')}-${String(Math.min(anchor,new Date(Date.UTC(y,m,0)).getUTCDate())).padStart(2,'0')}`;
+      if (next < date || (profile.salary && next <= profile.salary.date)) next = nextMonthDate(next, anchor);
+    }
+    next = action.nextDate || next;
+    plan.salaryNextOverride = action.nextDate || '';
+    plan.expected = action.expected ?? 0; plan.expectedKnown = action.expected != null;
+    plan.irregular = Boolean(action.irregular); plan.monthEnd = Boolean(action.monthEnd && !action.irregular);
+    if (anchor) plan.paydayDay = anchor; else delete plan.paydayDay;
+    if (profile.salary) plan.nextPayday = next; else { plan.payday = next; plan.nextPayday = next && anchor ? nextMonthDate(next, anchor) : ''; }
+    return plan.id;
   }
 
   function settleSalary(profile, action, date) {
@@ -274,7 +345,7 @@
     const { allocation, unassigned } = previewAllocation(profile, action.amount, actualDate);
     const beforeConfirmation = profile.salary?.beforeConfirmation ?? profile.entries.map(({ id }) => id);
     profile.salary = { id, amount: action.amount, date: actualDate, allocation, beforeConfirmation, unassigned };
-    const entry = { id, type: 'salary', amount: action.amount, date: actualDate, merchant: '工资到账',
+    const entry = { id, type: 'salary', amount: action.amount, date: actualDate, recordedDay: profile.entries.find(record => record.id === id)?.recordedDay || date, merchant: '工资到账',
       category: '工资', source: 'salary' };
     profile.entries = profile.entries.filter((record) => record.id !== id).concat(entry);
     return id;
@@ -311,7 +382,7 @@
       '预算项目编号重复，请重新添加该项目。');
     profile.history = [{ plan: current, salary: profile.salary, rows: currentRows }, ...(profile.history ?? [])];
     profile.plan = { id: nextId, opening: Math.max(0, cashBalance(profile)), openingDate: profile.openingDate, payday: action.payday,
-      nextPayday: '', expected: action.expected, items: [...carried, ...items], carry };
+      nextPayday: current.paydayDay ? nextMonthDate(action.payday, current.paydayDay) : '', expected: action.expected, ...(current.paydayDay ? { paydayDay: current.paydayDay } : {}), items: [...carried, ...items], carry };
     profile.salary = null;
     return nextId;
   }
@@ -334,7 +405,7 @@
     if (raw.budgetLink === 'none') entry.budgetLink = 'none';
     if (typeof raw.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(raw.time)) entry.time = raw.time;
     if (entry.type === 'credit') {
-      requireInput(validDate(entry.due) && entry.due >= entry.date, '信用消费需要有效的还款日期。');
+      requireInput(!entry.due || (validDate(entry.due) && entry.due >= entry.date), '请检查信用消费的还款日期。');
     }
     return entry;
   }
@@ -385,6 +456,7 @@
     }
     if (options.origin) entry.origin = options.origin;
     if (options.requestId) entry.requestId = options.requestId;
+    entry.recordedDay = raw.recordedDay || date;
     profile.entries.push(entry);
     return entry.id;
   }
@@ -501,7 +573,7 @@
   }
 
   function createTeam(state, profile, action) {
-    const name = field(action.name, 30);
+    const name = field(action.name, 12);
     requireInput(!profile.teamId && validId(action.id) && !Object.hasOwn(state.teams, action.id) && name,
       '请输入小队名称，或先确认你当前所属的小队。');
     state.teams[action.id] = { id: action.id, name, ownerId: profile.id, members: [profile.id], requests: [] };
@@ -523,7 +595,9 @@
   }
 
   function requestStatus(request, now) {
-    return request.status === 'pending' && now >= request.deadline ? 'expired' : request.status;
+    if (request.status === 'pending' && now >= request.deadline) return 'expired';
+    if (request.status === 'approved' && request.decidedAt && now >= request.decidedAt + 7 * dayMs) return 'purchaseExpired';
+    return request.status;
   }
 
   function requestPurchase(state, profile, action, now) {
@@ -531,18 +605,17 @@
     const title = field(action.title, 70);
     const reason = field(action.reason, 160);
     const category = field(action.category, 40);
-    requireInput(validId(action.id) && title && reason && money(action.amount) && category, '请填写用途、金额、分类和理由。');
+    requireInput(validId(action.id) && title && money(action.amount) && category, '请填写用途、金额和分类。');
     const existing = team.requests.find(({ id }) => id === action.id);
     requireInput(!existing || (existing.actorId === profile.id && !['recorded', 'withdrawn'].includes(existing.status)),
       '无法修改这笔申请。');
     const impact = purchaseImpact(state, profile.id, action, now);
-    requireInput(impact.requiresApproval || existing, '该支出在分类预算内，可直接记录。');
-    requireInput(impact.fundingGap === 0, '可花金额不足，可先留作备选。');
     const eligible = team.members.filter((id) => id !== profile.id);
     requireInput(eligible.length > 0, '先邀请至少一位队友加入。');
     const request = { id: action.id, actorId: profile.id, title, amount: action.amount, category,
       itemId: impact.itemId, reason, alternative: field(action.alternative, 120), eligible,
-      required: Math.floor(eligible.length / 2) + 1, votes: [], status: 'pending', deadline: now + dayMs };
+      required: Math.floor(eligible.length / 2) + 1, votes: [], status: 'pending', createdAt:now, deadline: now + dayMs,
+      risk: impact.incomplete ? '资金信息不足' : impact.fundingGap > 0 ? '超出可自由支配资金' : impact.overBudget ? '超出消费预算' : '计划范围内' };
     team.requests = team.requests.filter(({ id }) => id !== request.id).concat(request);
     profile.deferredPurchases = (profile.deferredPurchases ?? []).filter(({ id }) => id !== request.id);
     return request.id;
@@ -577,24 +650,21 @@
     request.votes.push({ actorId: profile.id, choice: action.choice, note: field(action.note, 100) });
     const approvals = request.votes.filter(({ choice }) => choice === 'approve').length;
     const declines = request.votes.length - approvals;
-    if (approvals >= request.required) request.status = 'approved';
-    if (declines > request.eligible.length - request.required) request.status = 'rejected';
+    if (approvals >= request.required) { request.status = 'approved'; request.decidedAt = now; }
+    if (declines > request.eligible.length - request.required) { request.status = 'rejected'; request.decidedAt = now; }
     return request.id;
   }
 
   function recordPurchase(state, profile, action, now, date) {
     const request = requestFor(teamFor(state, profile), action.id);
-    requireInput(request.actorId === profile.id && request.status === 'approved', '仅申请者可登记已经同意的支出。');
+    requireInput(request.actorId === profile.id && requestStatus(request, now) === 'approved', '当前申请不可登记购买，请重新评估。');
     const existing = profile.entries.find(({ id }) => id === action.entry?.id);
     const input = existing ?? action.entry;
-    requireInput(input?.type === 'expense' && money(input.amount) && input.amount <= request.amount,
-      '请选择对应的已付账单或填写不超过获批金额的实付支出。');
+    requireInput(input?.type === 'expense' && money(input.amount), '请填写实际付款金额。');
     if (existing) {
       requireInput(!existing.requestId, '这笔账单已经关联支出申请。');
       existing.requestId = request.id;
     } else {
-      const impact = purchaseImpact(state, profile.id, { ...request, amount: input.amount }, now);
-      requireInput(impact.fundingGap === 0, '当前可花金额不足。若已实际付款，可通过账单如实记账后关联。');
       addEntry(profile, { ...input, category: request.category, itemId: request.itemId }, date, { requestId: request.id });
     }
     request.status = 'recorded';
@@ -604,6 +674,29 @@
 
   function recordedDays(profile) {
     return new Set([...profile.marks, ...profile.entries.filter(({ type }) => membershipEntries.includes(type)).map(({ date }) => date)]);
+  }
+
+  // Subscription progress is independent of the salary cycle and transaction date.
+  function subscriptionView(profile, now) {
+    const sub = profile.subscription;
+    if (!sub) {
+      const today = dateKey(now);
+      const todayRecorded = (profile.marks || []).includes(today) || profile.entries.some(e => e.recordedDay === today && (membershipEntries.includes(e.type) || e.type === 'salary'));
+      return { status: 'unknown', days: [], todayRecorded, currentStreak: 0, longestStreak: 0, discount: 0, nextPrice: 1800 };
+    }
+    const start = sub.start, end = sub.end;
+    const today = dateKey(now), first = dateKey(start), last = dateKey(end - 1);
+    const recorded = new Set([...(profile.marks || []), ...profile.entries.filter(e => membershipEntries.includes(e.type) || e.type === 'salary').map(e => e.recordedDay).filter(Boolean)]);
+    const days = [...recorded].filter(d => d >= first && d <= last && d <= today).sort();
+    let run = 0, longest = 0, prev = '';
+    for (const d of days) { run = previousDay(d) === prev ? run + 1 : 1; longest = Math.max(longest, run); prev = d; }
+    const set = new Set(days); let cursor = set.has(today) ? today : previousDay(today), current = 0;
+    while (set.has(cursor)) { current++; cursor = previousDay(cursor); }
+    const active = now < end;
+    const cap = sub.kind === 'trial' ? 300 : 1200;
+    const discount = Math.min(cap, prices.findLast(p => p.days <= longest)?.discount || 0);
+    return { ...sub, status: active ? sub.kind : sub.kind === 'trial' ? 'trialEnded' : 'expired', days, first, last,
+      currentStreak: active ? current : 0, longestStreak: longest, todayRecorded: set.has(today), discount, nextPrice: 1800 - discount };
   }
 
   function monthProgress(days, month) {
@@ -689,7 +782,7 @@
       entries: [...profile.entries].reverse().sort((a, b) => b.date.localeCompare(a.date)),
       deferredPurchases: (profile.deferredPurchases ?? []).map((purchase) => ({ ...purchase,
         ready: Boolean(profile.salary) && (!purchase.afterSalary || profile.plan.id !== purchase.cycleId) })),
-      bills: pendingBills(profile), team: teamView(state, profile, now), membership: membershipView(profile, date) });
+      bills: pendingBills(profile), team: teamView(state, profile, now), membership: membershipView(profile, date), subscription: subscriptionView(profile, now) });
   }
 
   function dispatch(state, action, now = Date.now()) {
@@ -709,6 +802,12 @@
       let value;
       switch (action.type) {
         case 'savePlan': value = savePlan(profile, action, date); break;
+        case 'completeOnboarding': value = completeOnboarding(profile, action, date); if (!profile.subscription) profile.subscription = { kind:'trial', start:now, end:now + 7 * dayMs }; break;
+        case 'updateSalaryPlan': value = updateSalaryPlan(profile, action, date); break;
+        case 'confirmPlanInfo': {
+          requireInput(profile.plan && ['fixedStatus','creditStatus'].includes(action.field) && ['known','none'].includes(action.status), '请检查计划状态。');
+          profile.plan[action.field] = action.status; value = action.field; break;
+        }
         case 'stopBudgetItem': value = stopBudgetItem(profile, action.id); break;
         case 'settleSalary': value = settleSalary(profile, action, date); break;
         case 'startCycle': value = startCycle(profile, action); break;
@@ -731,7 +830,7 @@
           const invite = getInvite(next, action.inviteId);
           requireInput(invite && (!profile.teamId || profile.teamId === invite.teamId), '邀请不可用，或你已加入其他小队。');
           const team = next.teams[invite.teamId];
-          if (!team.members.includes(profile.id)) team.members.push(profile.id);
+          if (!team.members.includes(profile.id)) { requireInput(team.members.length < 5, '这个小队已经满员了。'); team.members.push(profile.id); }
           profile.teamId = team.id;
           value = team.id;
           break;
@@ -744,6 +843,11 @@
           break;
         }
         case 'vote': value = vote(next, profile, action, now); break;
+        case 'abandonPurchase': {
+          const request = requestFor(teamFor(next, profile), action.id);
+          requireInput(request.actorId === profile.id && !['recorded','withdrawn','abandoned'].includes(request.status), '无法放弃这笔申请。');
+          request.status = 'abandoned'; request.closedAt = now; value = request.id; break;
+        }
         case 'withdrawRequest': {
           const request = requestFor(teamFor(next, profile), action.id);
           requireInput(request.actorId === profile.id && !['recorded', 'withdrawn'].includes(request.status), '无法撤回该申请。');
@@ -759,6 +863,19 @@
           value = mark;
           break;
         }
+        case 'undoNoSpend': profile.marks = profile.marks.filter(mark => mark !== date); value = date; break;
+        case 'simulateSubscription': {
+          const previous = subscriptionView(profile, now);
+          requireInput(previous.status === 'trialEnded' || previous.status === 'expired', '请在当前服务到期后再开通。');
+          const nextDate = nextMonthDate(date);
+          const period = (Date.parse(nextDate + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z'));
+          const history = [...(profile.subscription.history || []), { start:profile.subscription.start, end:profile.subscription.end, price:previous.nextPrice, days:previous.days, discount:previous.discount }];
+          profile.subscription = { kind:'subscribed', start:now, end:now + period, paid:previous.nextPrice, history };
+          value = previous.nextPrice; break;
+        }
+        case 'updateProfile': {
+          const name = field(action.name, 24); requireInput(name, '请输入昵称。'); profile.name = name; value = name; break;
+        }
         case 'changeMembership':
           requireInput(['free', 'pro'].includes(action.tier), '请选择可用的会员版本。');
           profile.tier = action.tier; value = action.tier; break;
@@ -771,7 +888,7 @@
     }
   }
 
-  const api = { emptyState, today: dateKey, dispatch, view, previewSalary, purchaseImpact, getInvite };
+  const api = { emptyState, today: dateKey, dispatch, view, previewSalary, purchaseImpact, getInvite, nextMonthlyDate: nextMonthDate };
   if (typeof module === 'object') module.exports = api;
   else globalThis.PayDingCore = api;
 }());

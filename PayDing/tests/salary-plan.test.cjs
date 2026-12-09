@@ -1,0 +1,9 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const c=require('../product-core');
+const now=Date.parse('2026-01-20T12:00:00+08:00');
+function run(s,type,data={},time=now){const r=c.dispatch(s,{type,actorId:'u',...data},time);assert.equal(r.error,undefined);return r.state;}
+function setup(){let s=run(c.emptyState(),'createProfile',{id:'u',name:'用户'});return run(s,'completeOnboarding',{opening:500000,expected:800000,paydayDay:25,fixedStatus:'none',creditStatus:'none',items:[]});}
+test('salary plan changes only future estimates and preserves cash and entries',()=>{let s=setup();const before=c.view(s,'u',now);s=run(s,'updateSalaryPlan',{expected:900000,paydayDay:31});const after=c.view(s,'u',now);assert.equal(after.budget.cash,before.budget.cash);assert.equal(after.budget.discretionary,before.budget.discretionary);assert.equal(after.entries.length,before.entries.length);assert.equal(after.plan.expected,900000);assert.equal(after.plan.payday,'2026-01-31');assert.equal(after.plan.nextPayday,'2026-02-28');});
+test('salary edits preserve actual confirmed wage and allow unknown estimate',()=>{let s=setup();s=run(s,'settleSalary',{amount:880000,date:'2026-01-20'});const before=c.view(s,'u',now);s=run(s,'updateSalaryPlan',{expected:null,paydayDay:15});const after=c.view(s,'u',now);assert.equal(after.salary.amount,880000);assert.equal(after.budget.cash,before.budget.cash);assert.equal(after.entries.length,1);assert.equal(after.plan.expectedKnown,false);assert.equal(after.plan.nextPayday,'2026-02-15');});
+test('one-off payday leaves monthly rule intact',()=>{let s=setup();s=run(s,'updateSalaryPlan',{expected:800000,paydayDay:25,nextDate:'2026-01-28'});const p=c.view(s,'u',now).plan;assert.equal(p.payday,'2026-01-28');assert.equal(p.paydayDay,25);assert.equal(p.nextPayday,'2026-02-25');});

@@ -53,13 +53,11 @@
     const note = input.trim();
     const text = note.normalize('NFKC');
     if (/\bAA\b|垫付|分摊|报销/i.test(text)) return { error: '请把本人承担的金额用下方表单单独记录。' };
-    if (/^(?:刚刚|昨天|今天)?\s*(?:还了|还款|偿还)|(?:信用卡|花呗|白条)(?:账单)?还款\s*(?:人民币|¥|\d)/.test(text)) {
-      return { error: '还款请从「信用还款」里的对应账单记录。' };
-    }
+    const repayment = /(?:还了|还款|偿还|还花呗|还白条|还信用卡)/.test(text);
 
     const income = /收入|入账|到账|奖金|兼职|稿费|礼金|提成|红包|收款|(?:收到|收了)\s*(?:[¥\d]|.{0,8}(?:转账|款|补贴|工资))/.test(text);
     if (/工资|薪水|薪资|发薪/.test(text) && income) return { error: '工资请通过「确认工资到账」记录和分配。' };
-    const type = income ? 'income' : creditPattern.test(text) ? 'credit' : 'expense';
+    const type = repayment ? 'repayment' : income ? 'income' : creditPattern.test(text) ? 'credit' : 'expense';
     let transactionDate;
     let repaymentDate;
     let duplicateDate = false;

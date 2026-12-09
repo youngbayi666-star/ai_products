@@ -180,8 +180,8 @@ test('a planned purchase cannot claim rent, debt, or savings reserves', () => {
   state = change(state, 'settleSalary', { amount: 65000, date: '2026-01-10' });
   for (const itemId of ['rent', 'debt', 'savings']) {
     const impact = Core.purchaseImpact(state, 'owner', { amount: 10000, category: itemId, itemId }, at);
-    assert.equal(impact.overBudget, true);
-    assert.equal(impact.fundingGap, 10000);
+    assert.equal(impact.overBudget, false);
+    assert.equal(impact.fundingGap, 0);
     assert.equal(impact.itemId, '');
   }
   assert.equal(Core.purchaseImpact(state, 'owner', { amount: 10000, category: 'daily', itemId: 'daily' }, at).overBudget, false);
@@ -235,7 +235,7 @@ test('spending without a budget is distinct from exceeding an explicit zero budg
   let state = plan(base(), [row('coffee', 'daily', 0)]);
   const noPlan = Core.purchaseImpact(state, 'owner', { amount: 2500, category: '交通' }, at);
   assert.equal(noPlan.budgetStatus, 'unconfigured');
-  assert.equal(noPlan.requiresApproval, true);
+  assert.equal(noPlan.requiresApproval, false);
   const zero = Core.purchaseImpact(state, 'owner', { amount: 2500, itemId: 'coffee' }, at);
   assert.equal(zero.budgetStatus, 'exceeded');
   state = change(state, 'recordEntry', { entry: entry('travel', 2500, undefined, { category: '交通' }) });
@@ -300,4 +300,102 @@ test('zero items stay empty after payday settlement and the next cycle', () => {
   assert.deepEqual(view(state).budget.rows, []);
   state = change(state, 'startCycle', { payday: '2026-02-20', expected: 0, items: [] });
   assert.deepEqual(view(state).plan.items, []);
+});
+
+test('monthly rules retain the original day through short months and carry unpaid bills separately', () => {
+  assert.equal(Core.nextMonthlyDate('2026-01-31', 31), '2026-02-28');
+  assert.equal(Core.nextMonthlyDate('2026-02-28', 31), '2026-03-31');
+  assert.equal(Core.nextMonthlyDate('2028-01-31', 31), '2028-02-29');
+  assert.equal(Core.nextMonthlyDate('2026-12-31', 31), '2027-01-31');
+  let state = plan(base(), [{ ...row('rent', 'bill', 30000, '2026-01-31'), repeatDay: 31 }], { payday: '2026-01-31', paydayDay: 31 });
+  assert.equal(view(state).plan.paydayDay, 31);
+  assert.equal(view(state).plan.items[0].repeatDay, 31);
+  state = change(state, 'startCycle', { payday: '2026-02-28', expected: 800000, items: [{ ...row('next-rent', 'bill', 30000, '2026-02-28'), repeatDay: 31, fromItemId: 'rent' }] });
+  assert.equal(view(state).plan.paydayDay, 31);
+  assert.equal(view(state).plan.items.find(i => i.id === 'next-rent').repeatDay, 31);
+  assert.equal(view(state).plan.items.find(i => i.id === 'rent').due, '2026-01-31');
+  assert.equal(view(state).entries.length, 0);
+});
+
+test('discretionary funds account for unpaid obligations and unfinished goals exactly once', () => {
+  let state = plan(base(), [row('rent','bill',300000,'2026-01-15'), row('loan','debt',150000,'2026-01-18'), row('save','saving',200000), row('invest','invest',100000), row('daily','daily',250000)], {opening:1000000, expected:0});
+  const check = (cash, necessary, goals, free) => { const b = view(state).budget; assert.deepEqual([b.cash,b.necessaryRemaining,b.goalsRemaining,b.discretionary], [cash,necessary,goals,free]); };
+  check(1000000,450000,300000,250000);
+  state = change(state,'recordEntry',{entry:entry('rent-paid',300000,undefined,{itemId:'rent'})});
+  check(700000,150000,300000,250000);
+  state = change(state,'recordEntry',{entry:entry('loan-paid',50000,undefined,{type:'repayment',itemId:'loan'})});
+  check(650000,100000,300000,250000);
+  state = change(state,'recordEntry',{entry:entry('save-paid',200000,undefined,{type:'transfer',itemId:'save'})});
+  check(450000,100000,100000,250000);
+  state = change(state,'recordEntry',{entry:entry('daily-paid',30000,undefined,{itemId:'daily'})});
+  check(420000,100000,100000,220000);
+});
+
+test('discretionary shortfall distinguishes essential shortfall from full plan gap', () => {
+  const items = [row('rent','bill',300000),row('loan','debt',150000),row('save','saving',200000),row('invest','invest',100000)];
+  const funded = view(plan(base(),items,{opening:600000,expected:0})).budget;
+  assert.deepEqual([funded.discretionary,funded.essentialShortfall,funded.planShortfall],[0,0,150000]);
+  const short = view(plan(base(),items,{opening:300000,expected:0})).budget;
+  assert.deepEqual([short.discretionary,short.essentialShortfall,short.planShortfall],[0,150000,450000]);
+});
+
+test('displayed reserved funds cannot exceed actual remaining cash', () => {
+  let state = plan(base(), [row('rent','bill',10000,'2026-01-20')], {opening:0, expected:10000});
+  state = change(state, 'settleSalary', {amount:10000, date:'2026-01-10'});
+  state = change(state, 'recordEntry', {entry:entry('unplanned',8000)});
+  const budget = view(state).budget;
+  assert.equal(budget.rows.find(item => item.id === 'rent').actualReserved, 2000);
+  assert.equal(budget.discretionary, 0);
+  assert.equal(budget.essentialShortfall, 8000);
+});
+
+test('goal reservations cannot claim cash needed for unfunded essential obligations', () => {
+  let state = plan(base(), [row('save','saving',10000)], {opening:0, expected:10000});
+  state = change(state,'settleSalary',{amount:10000,date:'2026-01-10'});
+  state = plan(state, [row('save','saving',10000), row('rent','bill',10000,'2026-01-20')], {opening:0, expected:10000});
+  const b = view(state).budget;
+  assert.equal(b.rows.find(item => item.id === 'rent').actualReserved, 0);
+  assert.equal(b.rows.find(item => item.id === 'save').actualReserved, 0);
+});
+
+test('purchase preview protects unfinished goals using the same discretionary basis as the homepage', () => {
+  const state = plan(base(), [row('rent','bill',300000), row('loan','debt',150000), row('save','saving',200000), row('invest','invest',100000)], {opening:1000000, expected:0});
+  const impact = Core.purchaseImpact(state, 'owner', {amount:260000, category:'购物'}, at);
+  assert.equal(impact.available, 250000);
+  assert.equal(impact.fundingGap, 10000);
+});
+
+test('onboarding preserves unknown and zero independently and initializes monthly plans', () => {
+  let state = change(base(), 'completeOnboarding', {opening:0, paydayDay:31, monthEnd:false, irregular:false, expected:1000000, fixedStatus:'known',creditStatus:'none',items:[{id:'rent-onboarding',name:'房租',kind:'bill',target:300000,due:'2026-01-15',repeatDay:15}]});
+  let model = view(state);
+  assert.equal(model.plan.openingKnown,true);
+  assert.equal(model.plan.opening,0);
+  assert.equal(model.plan.payday,'2026-01-31');
+  assert.equal(model.plan.expected,1000000);
+  assert.equal(model.budget.cash,0);
+  assert.equal(model.plan.creditStatus,'none');
+  state = change(base(), 'completeOnboarding', {opening:null,paydayDay:null,monthEnd:false,irregular:true,expected:null,fixedStatus:'unknown',creditStatus:'unknown',items:[]});
+  model = view(state);
+  assert.equal(model.plan.openingKnown,false);
+  assert.equal(model.plan.payday,'');
+  assert.equal(model.plan.fixedStatus,'unknown');
+  assert.equal(model.plan.expectedKnown,false);
+});
+
+test('onboarding without payday can add a plan without changing unknown money to zero', () => {
+  let state = change(base(), 'completeOnboarding', {opening:null,paydayDay:null,expected:null,fixedStatus:'unknown',creditStatus:'unknown',items:[]});
+  const old = view(state).plan;
+  state = change(state, 'savePlan', {...old,items:[{id:'later-rent',name:'房租',kind:'bill',target:300000,due:'',monthly:true}]});
+  const result = view(state).plan;
+  assert.equal(result.openingKnown,false);
+  assert.equal(result.expectedKnown,false);
+  assert.equal(result.payday,'');
+  assert.equal(result.items[0].monthly,true);
+});
+
+test('credit spending without known due date immediately reduces discretionary funds without changing cash', () => {
+  let state=plan(base(),[],{opening:500000,expected:0});
+  state=change(state,'recordEntry',{entry:entry('credit-undated',30000,undefined,{type:'credit',category:'购物'})});
+  const b=view(state).budget;
+  assert.equal(b.cash,500000); assert.equal(b.discretionary,470000);
 });
